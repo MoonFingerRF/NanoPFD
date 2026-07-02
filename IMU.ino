@@ -295,12 +295,15 @@ void updateIMU(state *s) {
     switch (sensorValue.sensorId) {
       case SH2_ACCELEROMETER:
         {
-          // roll/pitch/vertical sources, then the same config mounting flips as the
-          // gravity case so the slip ball stays consistent with the horizon.
+          // roll/pitch/vertical sources, then the same mount trim + config mounting flips
+          // as the gravity case so the slip ball stays consistent with the horizon (the
+          // trim ROTATION only — capture stays on the fused gravity path; a raw accel
+          // sample is too vibration-noisy to define "level").
           float roll  = sensorValue.un.accelerometer.x;
           float pitch = sensorValue.un.accelerometer.y;
           float vert  = sensorValue.un.accelerometer.z;
           float amag  = sqrt(roll * roll + pitch * pitch + vert * vert);
+          mountTrimRotate(roll, pitch, vert);
           if (gOriSwap) { float t = roll; roll = pitch; pitch = t; }
           float ax = gOriFlipR ? -roll  :  roll;
           float ay = gOriFlipV ? -vert  :  vert;
@@ -336,9 +339,14 @@ void updateIMU(state *s) {
           float gz = sensorValue.un.gravity.z;
           float gmag = sqrt(gx * gx + gy * gy + gz * gz);
           if (gmag <= 0) gmag = 1;
-          // up vector (roll/pitch/vertical sources): mount trim, then config mounting flips
-          float roll = -gx / gmag, pitch = -gy / gmag, vert = -gz / gmag;
+          // mountTrim's contract is an UP vector (uz ~ +1 when level), the same frame the
+          // ICM path feeds it. SH2_GRAVITY points UP-positive at rest (gz ~ +9.8 flat), so
+          // hand it over un-negated, trim, THEN negate into the published down-vector
+          // convention. (Feeding the negated vector captured ~180-degree SET LEVEL trims
+          // and sign-reversed every subsequent bank/pitch on the BNO.)
+          float roll = gx / gmag, pitch = gy / gmag, vert = gz / gmag;
           mountTrim(roll, pitch, vert);            // arbitrary-mount trim / level capture
+          roll = -roll; pitch = -pitch; vert = -vert;   // down-vector for the display frame
           if (gOriSwap) { float t = roll; roll = pitch; pitch = t; }
           s->gx = gOriFlipR ? -roll  :  roll;
           s->gy = gOriFlipV ? -vert  :  vert;
@@ -481,11 +489,18 @@ void updateIMU(state *s) {
 // Because f and r are built from the gravity vector, the result is independent
 // of pitch/roll. When level this reduces exactly to the old atan2(mx, mz).
 void updateHeading(state *s) {
-  // Heading is now set by each source's own fusion: BNO -> ROTATION_VECTOR yaw,
+  // Heading is set by each source's own fusion: BNO -> ROTATION_VECTOR yaw,
   // ICM -> DMP. The QMI has no magnetometer, so its heading simply holds (no
-  // stale-mag drift). This tilt-compensated mag compass is kept only as a
-  // reference and no longer drives s->heading for any active source.
-  if (imu_source != IMU_SRC_NONE) return;
+  // stale-mag drift). This tilt-compensated mag compass is REFERENCE-ONLY: no
+  // source enables SH2_MAGNETIC_FIELD_CALIBRATED, so mx/my/mz are init-state
+  // constants and running the math below on them fed a bogus fixed ~180-degree
+  // heading to the ND whenever NO IMU was present (map rendered south-up while
+  // the heading box honestly said N/A). Hold the last-known heading instead.
+  // If this path is ever revived, the mag vector must first pass through the
+  // same mountTrim + gOriSwap/gOriFlip pipeline as the gravity vector.
+  (void)s;
+  return;
+#if 0   // reference tilt-compensated eCompass math (see banner comment above)
   // Normalize the gravity ("down") vector.
   float dx = s->gx, dy = s->gy, dz = s->gz;
   float dn = sqrt(dx * dx + dy * dy + dz * dz);
@@ -520,4 +535,5 @@ void updateHeading(state *s) {
   if (a < 0)      a += 360.0f;
   if (a >= 360.0f) a -= 360.0f;
   s->heading = a;
+#endif
 }

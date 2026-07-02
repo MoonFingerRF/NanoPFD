@@ -157,6 +157,7 @@ bool icmUpdate(state *s) {
     const float as = 1.0f / 8192.0f;                       // DMP accel FSR = +/-4 g -> 8192 LSB/g
     float arx = rax * as, apy = ray * as, avz = raz * as;  // roll/pitch/vertical, g, sensor frame
     float amag = sqrt(arx * arx + apy * apy + avz * avz);  // load factor (g), remap-invariant
+    mountTrimRotate(arx, apy, avz);                        // same trimmed frame as the horizon
     if (gOriSwap) { float t = arx; arx = apy; apy = t; }
     // Specific force points UP at rest (level: +avz), so the ball reads centred —
     // the vertical sign is opposite the gravity vector's, matching the BNO path.

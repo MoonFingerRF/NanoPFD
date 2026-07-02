@@ -82,17 +82,10 @@ volatile bool  gPendingReboot = false;   // "Exit to flight mode" web button -> 
 // SRAM for the AP + BLE + WiFi RID coexistence. Must be at global scope.
 SET_LOOP_TASK_STACK_SIZE(4608);
 
-// Apply the IMU mounting trim to the sensor up-vector (ux,uy,uz; uz ~ +1 when level),
-// and, on a 'set level' request, capture the current tilt into the trims. Called from
-// the IMU drivers before the orientation flips. Trim 0 = identity (no change).
-void mountTrim(float &ux, float &uy, float &uz) {
-  if (gLevelCapture) {
-    gLevelCapture = false;
-    gRollTrim  = atan2f(ux, uz) * 180.0f / (float)M_PI;
-    gPitchTrim = atan2f(uy, uz) * 180.0f / (float)M_PI;
-    Preferences p; p.begin("cfg", false);
-    p.putFloat("ptrim", gPitchTrim); p.putFloat("rtrim", gRollTrim); p.end();
-  }
+// Pure mounting-trim rotation (no capture): roll in the ux-uz plane, then pitch in the
+// uy-uz plane. Shared by the attitude paths (via mountTrim) and the raw-accel slip-ball
+// paths, so the ball and the horizon always live in the same trimmed frame.
+void mountTrimRotate(float &ux, float &uy, float &uz) {
   if (gRollTrim == 0.0f && gPitchTrim == 0.0f) return;            // fast path: no trim
   float fr = gRollTrim * (float)M_PI / 180.0f, fp = gPitchTrim * (float)M_PI / 180.0f;
   float cr = cosf(fr), sr = sinf(fr);
@@ -101,6 +94,25 @@ void mountTrim(float &ux, float &uy, float &uz) {
   float cp = cosf(fp), sp = sinf(fp);
   float ny = uy * cp - uz * sp, nz2 = uy * sp + uz * cp;         // cancel pitch (uy-uz plane)
   uy = ny; uz = nz2;
+}
+
+// Apply the IMU mounting trim to the sensor up-vector (ux,uy,uz; uz ~ +1 when level),
+// and, on a 'set level' request, capture the current tilt into the trims. Called from
+// the IMU drivers' FUSED attitude paths (gravity/quaternion) before the orientation
+// flips — never from the raw-accel handlers, which would capture a single noisy sample.
+void mountTrim(float &ux, float &uy, float &uz) {
+  if (gLevelCapture) {
+    gLevelCapture = false;
+    gRollTrim  = atan2f(ux, uz) * 180.0f / (float)M_PI;
+    // Pitch is captured against the POST-roll-stage vertical sqrt(ux^2+uz^2): the apply
+    // path rotates roll first (which maps uz -> that magnitude), so capturing against
+    // the raw uz left a residual pitch error at combined roll+pitch mount tilts
+    // (e.g. 35/35 deg mount -> ~5 deg of phantom pitch on a level airframe).
+    gPitchTrim = atan2f(uy, sqrtf(ux * ux + uz * uz)) * 180.0f / (float)M_PI;
+    Preferences p; p.begin("cfg", false);
+    p.putFloat("ptrim", gPitchTrim); p.putFloat("rtrim", gRollTrim); p.end();
+  }
+  mountTrimRotate(ux, uy, uz);
 }
 
 // ----------------------------------------------------------------------------

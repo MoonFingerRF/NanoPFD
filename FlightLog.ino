@@ -52,7 +52,14 @@ uint32_t flightLogCount() { return gFlogHead < (uint32_t)FLOG_CAP ? gFlogHead : 
 
 // Read sample j (j = 0 is the OLDEST retained sample). Out-params avoid sharing FlogSample.
 void flightLogGet(uint32_t j, float *gs, float *asi, float *alt, float *g) {
-  uint32_t base = (gFlogHead < (uint32_t)FLOG_CAP) ? 0 : (gFlogHead % FLOG_CAP);
+  flightLogGetAt(gFlogHead, j, gs, asi, alt, g);
+}
+
+// Snapshot accessors: HTTP streams take the head ONCE and index every row against it,
+// so the 10 Hz writer advancing mid-download can't shift rows / mix old and new samples.
+uint32_t flightLogHead() { return gFlogHead; }
+void flightLogGetAt(uint32_t head, uint32_t j, float *gs, float *asi, float *alt, float *g) {
+  uint32_t base = (head < (uint32_t)FLOG_CAP) ? 0 : (head % FLOG_CAP);
   FlogSample &e = gFlog[(base + j) % FLOG_CAP];
   *gs = e.gs; *asi = e.asi; *alt = e.alt; *g = e.g;
 }
@@ -87,8 +94,12 @@ void flightLogTick(const state *s) {
   if (!gFlog) return;
   static uint32_t last = 0;
   uint32_t now = millis();
-  if (now - last < (uint32_t)(1000 / FLOG_HZ)) return;
-  last = now;
+  const uint32_t period = 1000 / FLOG_HZ;
+  if (now - last < period) return;
+  last += period;                        // keep the 10 Hz phase: overshoot is repaid next
+                                         // cycle ("last = now" drifted ~2% slow, stretching
+                                         // the log's time axis and the CSV UTC back-count)
+  if (now - last >= period) last = now;  // >1 period behind (stall): resync, don't burst
   FlogSample &e = gFlog[gFlogHead % FLOG_CAP];
   e.gs = s->ground_speed; e.asi = s->air_speed; e.alt = s->alt; e.g = s->g;
   gFlogHead++;

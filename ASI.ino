@@ -96,13 +96,12 @@ void updateASI(state *s) {
     asi_fail = 0;
     s->ASI = true;
     pitot_pressure = pitot_pressure * 0.9 + 0.1 * (pitot_offset - pitot.pressure);
-    // Airspeed from dynamic pressure needs a static air density (P, T). Use the baro when
-    // present; otherwise fall back to the ISA sea-level standard (101325 Pa / 288.15 K) so
-    // airspeed keeps working when the baro is absent/flaky — that standard density is in fact
-    // the reference for INDICATED airspeed, which is what this tape shows.
-    float pStat = 101325.0f, airTemp = 288.15f;              // ISA sea level
-    if (s->BPS && bmp.pressure > 0) { pStat = bmp.pressure; airTemp = bmp.temperature + 273.15f; }
-    float v = 2.23694f * sqrt(fabsf(pitot_pressure) * 2 * 287.05f * airTemp / pStat);
+    // INDICATED airspeed is BY DEFINITION dynamic pressure against the ISA sea-level
+    // density (1.225 kg/m^3) — never substitute the actual baro density here: doing so
+    // turns the tape into ~TAS at altitude, while the stall/overspeed V-speed markers
+    // (fixed IAS numbers) stay put. (A TAS readout, if ever wanted, is a separate value
+    // computed FROM this IAS with real static pressure + OAT.)
+    float v = 2.23694f * sqrt(fabsf(pitot_pressure) * 2.0f / 1.225f);
     s->air_speed = s->air_speed * (1 - gAlphaAsi) + gAlphaAsi * v;
   } else if (++asi_fail > 5) {
     // tolerate brief dropouts (occasional stale/NAK read on a loaded bus) — keep

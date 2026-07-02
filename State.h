@@ -58,7 +58,8 @@ struct state {
 inline void init_state(state *a) {
   *a = state{};        // value-initialize: all fields 0 / false
   a->gy = -1.0f;       // gravity points "down" in the body frame
-  a->ay = -9.8f;
+  a->ay =  9.8f;       // specific force points UP at rest (matches every IMU publisher;
+                       // -9.8 pegged the slip ball full-scale until the first sample)
   a->mz =  1.0f;
 }
 

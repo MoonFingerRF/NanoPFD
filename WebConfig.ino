@@ -98,7 +98,12 @@ void webConfigLoadSettings() {
     gPaletteDirty = true;                                          // AMOLED rebuilds its LUT next frame
   }
   p.end();
-  if (zoom >= 0) mapZoomSet(zoom);     // gBaroInHg is restored separately (baroPrefs)
+  if (zoom >= 0) {                     // gBaroInHg is restored separately (baroPrefs)
+    // Never RESTORE into a field-mode level: the frozen field point isn't persisted,
+    // so a saved deep-zoom index would boot as a near-empty real chart at 125-1250 m.
+    while (zoom < mapZoomCount() - 1 && mapZoomRangeM(zoom) < FIELD_THRESH_M) zoom++;
+    mapZoomSet(zoom);
+  }
 }
 
 // ---- the settings page (dark EFIS theme, matches the display palette) -------
@@ -275,7 +280,8 @@ $('z').onchange=function(){ap('zoom='+this.value)};
 $('mm').onchange=function(){ap('minimap='+(this.checked?1:0))};
 $('b').onchange=function(){ap('baro='+this.value)};
 $('pt').onchange=function(){ap('ptrim='+this.value)};$('rt').onchange=function(){ap('rtrim='+this.value)};
-['aatt','ag','aalt','avs','aasi','vsifs','gmfs','uasi','ugs','ualt','v1','vr','vst','vcaut','vmx'].forEach(function(id){$(id).onchange=function(){ap(id+'='+this.value)}})}
+['aatt','ag','aalt','avs','aasi','vsifs','gmfs','ugs','ualt','v1','vr','vst','vcaut','vmx'].forEach(function(id){$(id).onchange=function(){ap(id+'='+this.value)}});
+$('uasi').onchange=function(){ap('uasi='+this.value).then(function(){setTimeout(load,300)})}}
 function setLevel(){ap('level=1').then(function(){flash('✓ captured');setTimeout(load,500)})}
 function load(){fetch('/api').then(function(r){return r.json()}).then(function(d){
 $('v').checked=!!d.oriV;$('r').checked=!!d.oriR;$('p').checked=!!d.oriP;$('sw').checked=!!d.oriS;
@@ -446,7 +452,9 @@ static void cfgHandleApiGet() {
     if (i + 1 < NUM_COLORS) j += ",";
   }
   j += "],";
-  j += "\"pass\":\"" + cfgGetPass() + "\",\"zooms\":[";
+  j += "\"pass\":\"";
+  jsonEsc(j, cfgGetPass().c_str());   // a quote/backslash in the password bricked the portal
+  j += "\",\"zooms\":[";
   for (int i = 0; i < mapZoomCount(); i++) {
     int r = mapZoomRangeM(i);
     char b[20];
@@ -497,7 +505,17 @@ static void cfgHandleApiSet() {
   if (cfgServer.hasArg("aasi")) gAlphaAsi = constrain(cfgServer.arg("aasi").toFloat(), 0.01f, 1.0f);
   if (cfgServer.hasArg("vsifs")) gVsiFs   = constrain(cfgServer.arg("vsifs").toFloat(), 1.0f, 200.0f);
   if (cfgServer.hasArg("gmfs"))  gGmeterFs= constrain(cfgServer.arg("gmfs").toFloat(),  1.0f, 20.0f);
-  if (cfgServer.hasArg("uasi")) gUnitAsi = constrain(cfgServer.arg("uasi").toInt(), 0, 2);
+  if (cfgServer.hasArg("uasi")) {
+    // V-speeds are stored in the DISPLAY unit: rescale them when that unit changes so
+    // the markers stay at the same physical speed (90 kt -> 166.7 km/h, not "90 km/h").
+    uint8_t nu = constrain(cfgServer.arg("uasi").toInt(), 0, 2);
+    if (nu != gUnitAsi) {
+      auto asiFac = [](uint8_t u) { return u == 0 ? 0.868976f : u == 2 ? 1.60934f : 1.0f; };
+      float k = asiFac(nu) / asiFac(gUnitAsi);
+      gV1 *= k; gVr *= k; gVStall *= k; gVCaut *= k; gVMax *= k;
+    }
+    gUnitAsi = nu;
+  }
   if (cfgServer.hasArg("ugs"))  gUnitGs  = constrain(cfgServer.arg("ugs").toInt(),  0, 2);
   if (cfgServer.hasArg("ualt")) gUnitAlt = constrain(cfgServer.arg("ualt").toInt(), 0, 1);
   if (cfgServer.hasArg("v1"))  gV1     = constrain(cfgServer.arg("v1").toFloat(),  0.0f, 2000.0f);
@@ -545,7 +563,9 @@ extern uint8_t  flightLogTimeSrc();        // 0=none 1=system(relative) 2=GPS UT
 // which: 0=gps-speed 1=airspeed 2=altitude 3=g. Bucket = the peak over `step` samples.
 // Kept to a ~1.6KB chunk so the whole /flog response peaks at ~2KB heap (was ~34KB when it
 // built four arrays + a combined String — that OOM'd at low free memory and boot-looped).
-static void flogStreamArray(const char *key, uint32_t cnt, int step, int which) {
+// head = the ring snapshot taken once per request (see flightLogGetAt): without it the
+// 10 Hz writer shifts the base mid-stream and rows mix old/new samples.
+static void flogStreamArray(const char *key, uint32_t head, uint32_t cnt, int step, int which) {
   String chunk; chunk.reserve(1700);
   chunk = "\""; chunk += key; chunk += "\":[";
   bool first = true;
@@ -553,7 +573,7 @@ static void flogStreamArray(const char *key, uint32_t cnt, int step, int which) 
     float m = (which == 2) ? -1e9f : 0.0f;                  // altitude can be negative
     uint32_t end = b + step; if (end > cnt) end = cnt;
     for (uint32_t k = b; k < end; k++) {
-      float gs, asi, alt, g; flightLogGet(k, &gs, &asi, &alt, &g);
+      float gs, asi, alt, g; flightLogGetAt(head, k, &gs, &asi, &alt, &g);
       float v = which == 0 ? gs : which == 1 ? asi : which == 2 ? alt : g;
       if (v > m) m = v;
     }
@@ -569,7 +589,8 @@ static void flogStreamArray(const char *key, uint32_t cnt, int step, int which) 
 }
 
 static void cfgHandleFlog() {
-  uint32_t cnt = flightLogCount();
+  uint32_t hsnap = flightLogHead();          // ring snapshot: one consistent view per request
+  uint32_t cnt = hsnap < (uint32_t)FLOG_CAP ? hsnap : (uint32_t)FLOG_CAP;
   const int target = 720;
   int step = (cnt > (uint32_t)target) ? (int)((cnt + target - 1) / target) : 1;
   int outN = step ? (int)((cnt + step - 1) / step) : 0;     // ceil(cnt/step) = bucket count
@@ -581,10 +602,10 @@ static void cfgHandleFlog() {
           ",\"maxalt\":" + String((int)gFlogMaxAlt) + ",\"maxg\":" + String(gFlogMaxG, 2) + ",";
   head += "\"n\":" + String(outN) + ",";
   cfgServer.sendContent(head);
-  flogStreamArray("gs",  cnt, step, 0); cfgServer.sendContent(",");
-  flogStreamArray("asi", cnt, step, 1); cfgServer.sendContent(",");
-  flogStreamArray("alt", cnt, step, 2); cfgServer.sendContent(",");
-  flogStreamArray("g",   cnt, step, 3);
+  flogStreamArray("gs",  hsnap, cnt, step, 0); cfgServer.sendContent(",");
+  flogStreamArray("asi", hsnap, cnt, step, 1); cfgServer.sendContent(",");
+  flogStreamArray("alt", hsnap, cnt, step, 2); cfgServer.sendContent(",");
+  flogStreamArray("g",   hsnap, cnt, step, 3);
   cfgServer.sendContent("}");
   cfgServer.sendContent("");                                // terminate the chunked response
 }
@@ -594,15 +615,18 @@ static void cfgHandleFlogCsv() {
   cfgServer.setContentLength(CONTENT_LENGTH_UNKNOWN);
   cfgServer.send(200, "text/csv", "");
   cfgServer.sendContent("t_s,utc,gps_kt,asi_mph,alt_ft,g\n");
-  uint32_t cnt = flightLogCount();
+  uint32_t hsnap = flightLogHead();          // ring snapshot: one consistent view per request
+  uint32_t cnt = hsnap < (uint32_t)FLOG_CAP ? hsnap : (uint32_t)FLOG_CAP;
   uint32_t tend = flightLogLastEpochSec();      // UTC epoch (s) of the NEWEST sample
   bool utcOk = (flightLogTimeSrc() == 2) && tend;
   String chunk; chunk.reserve(2048);
   for (uint32_t j = 0; j < cnt; j++) {
-    float gs, asi, alt, g; flightLogGet(j, &gs, &asi, &alt, &g);
+    float gs, asi, alt, g; flightLogGetAt(hsnap, j, &gs, &asi, &alt, &g);
     chunk += String(j / 10.0f, 1); chunk += ',';
     if (utcOk) {                                // actual UTC clock time of this sample (10 Hz back-count)
-      long tenths = (long)tend * 10 - (long)(cnt - 1 - j);
+      // 64-bit: (epoch ~1.8e9) * 10 overflows 32-bit long and back-dated every CSV
+      // row to ~1971 once GPS time was locked.
+      int64_t tenths = (int64_t)tend * 10 - (int64_t)(cnt - 1 - j);
       time_t sec = (time_t)(tenths / 10); int f = (int)(tenths % 10);
       struct tm tmv; gmtime_r(&sec, &tmv);
       char ts[24]; strftime(ts, sizeof ts, "%Y-%m-%dT%H:%M:%S", &tmv);

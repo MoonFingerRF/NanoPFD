@@ -354,10 +354,9 @@ void remoteid_begin_ap() {
   RID_LOG("[RID] always-on receiver (BLE=%d WiFi=%d) internal free=%u\n",
           (int)gRidBle, (int)gRidWifi, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
   g_ble_share_radio = true;                 // AP is up -> BLE scans at low duty so the AP keeps the radio
-#if ALWAYS_ON_MODE
-  gRidBle = true; gRidWifi = true;          // always-on: both RID radios up every boot (the site
-                                            // toggles still flip them live within a session)
-#endif
+  // gRidBle/gRidWifi arrive from NVS (webConfigLoadSettings) — honor the user's saved
+  // portal toggles. (An old force-assign here silently re-enabled both radios every
+  // boot AND the blanket settings-save then persisted that, wiping the user's choice.)
   // Always-on mode: AP + BLE RID + WiFi RID all coexist. This fits now because the 4-bit PFD
   // canvas (86KB, vs 172KB for 8-bit) + right-sized task stacks + the streamed /flog endpoint
   // leave ~40KB internal free — enough for a phone to associate and the web server to serve

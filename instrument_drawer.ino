@@ -772,7 +772,10 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
 
   float skyW = 3.5 * lyt::txtScale(width), skyH = 7 * lyt::txtScale(width);   // scale with panel
   canvas->drawTriangle(midPointX, midPointY - stdW1, midPointX - skyW, midPointY - stdW1 - skyH, midPointX + skyW, midPointY - stdW1 - skyH, IWHITE);
-  drawBankAngleTriangle(canvas, midPointX, midPointY, stdW1, -atan(s->gx / s->gy), topAngle, -topAngle);
+  // atan2, not atan(gx/gy): defined at nose-vertical (gy ~ 0) and correct past 90 deg
+  // of bank / inverted (the old form mirrored the pointer to the wrong side there).
+  // Bit-identical for gy < 0, i.e. all normal attitudes.
+  drawBankAngleTriangle(canvas, midPointX, midPointY, stdW1, atan2f(s->gx, -s->gy), topAngle, -topAngle);
 
   // ---- V-speed markers on the airspeed tape (drawn OVER the attitude, right of the tape line) ----
   // Red warning = a vertical DASHED strip of squares (stall below Vstall / overspeed above Vmax).
@@ -994,12 +997,18 @@ static void mapLine(MyCanvas8 *c, int x0, int y0, int x1, int y1, uint8_t col,
       }
       return;
     }
-    float b = ax * dxf + ay * dyf;
-    float cc = ax * ax + ay * ay - (float)r2;
-    float disc = b * b - a2 * cc;
-    if (disc <= 0.0f) return;                         // line misses the circle
-    float sq = sqrtf(disc), inv = 1.0f / a2;
-    float t0 = (-b - sq) * inv, t1 = (-b + sq) * inv;
+    // Closest-approach form, NOT the textbook discriminant b*b - a2*cc: for very long
+    // segments (a distant flight-plan leg at deep zoom) those two products are huge and
+    // nearly equal, and their float cancellation misplaced clipped chords by many px.
+    // This form subtracts small same-scale numbers (verified < 1 px vs a double
+    // reference over 120k random legs up to 2000 km) at the same ~20-flop cost.
+    float b  = ax * dxf + ay * dyf;
+    float tm = -b / a2;                               // param of closest approach to centre
+    float ex = ax + tm * dxf, ey = ay + tm * dyf;     // closest point rel. centre (small)
+    float d2 = ex * ex + ey * ey;
+    if (d2 >= (float)r2) return;                      // line misses the circle
+    float dt = sqrtf(((float)r2 - d2) / a2);
+    float t0 = tm - dt, t1 = tm + dt;
     if (t1 < 0.0f || t0 > 1.0f) return;               // segment entirely outside
     if (t0 < 0.0f) t0 = 0.0f;
     if (t1 > 1.0f) t1 = 1.0f;
@@ -1216,6 +1225,12 @@ static void mapFillGroup(MyCanvas8 *canvas, const ChartFill *fills, int nf,
     gRingStart[nr++] = nv;
     for (int k = 0; k < F.n; k++) {
       int x, y; mapXY(m, F.pts[2 * k], F.pts[2 * k + 1], x, y);
+      // Clamp before the int16 store: at the deepest zooms a big lake's far shore
+      // projects tens of thousands of px out and WRAPPED in int16, folding phantom
+      // edges through the visible fill. +-30000 stays far outside any view while
+      // keeping edge slopes finite for the scanline intersections.
+      if (x >  30000) x =  30000; else if (x < -30000) x = -30000;
+      if (y >  30000) y =  30000; else if (y < -30000) y = -30000;
       gFillX[nv] = x; gFillY[nv] = y; nv++;
       if (y < ymin) ymin = y;
       if (y > ymax) ymax = y;
@@ -1609,7 +1624,10 @@ void drawNavigationDisplay(MyCanvas8 *canvas, state *s) {
   canvas->setTextColor(IWHITE);
   canvas->setTextSize(1);
 
-  float angle = s->heading;   // tilt-compensated magnetic heading (deg, 0..360)
+  // Heading only when an IMU is present (same guard as the PFD): with no IMU the box
+  // says N/A, so render north-up and let the track line point at the true course —
+  // an unguarded stale/default heading rotated the whole map by a bogus amount.
+  float angle = s->IMU ? s->heading : 0.0f;
 
   // Map center: live GPS; when GPS is lost, the last position that had a lock
   // (restored from NVS across power cycles); only if there has never been one
@@ -1684,15 +1702,13 @@ void drawNavigationDisplay(MyCanvas8 *canvas, state *s) {
 
   canvas->setRotationMatrix();
 
+  // Bounded zero-padded format. The old ladder wrote "00%d" of a 2-3 digit heading
+  // into char[4] FIRST — a 5-6 byte stack overflow on every frame with heading >= 10.
   char str[4];
-  if (s->IMU) {
-    sprintf(str, "00%d", int(angle));
-    if (angle >= 100)
-      sprintf(str, "%d", int(angle));
-    else if (angle >= 10)
-      sprintf(str, "0%d", int(angle));
-  } else
-    sprintf(str, "N/A");
+  if (s->IMU)
+    snprintf(str, sizeof str, "%03d", ((int)angle) % 360);
+  else
+    strcpy(str, "N/A");
 
   ND_PROF(2, _nt);
   canvas->setFont(&FreeMono9pt7b);

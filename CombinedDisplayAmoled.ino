@@ -237,7 +237,7 @@ static state gCmbSnap;
 // are reused; the palette is applied at push decode, so palette edits never need a
 // redraw). Any real motion changes the key and the ND renders exactly as before.
 uint32_t fplanRev();
-float batteryPercentage();
+float readBatteryVoltage();
 static inline void ndkey__mix(uint32_t &h, uint32_t v) { h ^= v; h *= 16777619u; }
 static uint32_t ndFrameKey(const state *s) {
   uint32_t h = 2166136261u;
@@ -264,7 +264,9 @@ static uint32_t ndFrameKey(const state *s) {
     ndkey__mix(h, (uint32_t)lrintf(gMapFieldLon * 4e5f));
   }
   ndkey__mix(h, fplanRev());
-  ndkey__mix(h, (uint32_t)lrintf(batteryPercentage() * 20.0f));   // 5% corner-bar buckets
+  // Key EXACTLY what the corner renders, at its own resolution: the "%.2fV" text (red
+  // below 3.1 V). SoC buckets were coarser than the text and left it stale during skips.
+  ndkey__mix(h, (uint32_t)lrintf(readBatteryVoltage() * 100.0f));
   return h;
 }
 
