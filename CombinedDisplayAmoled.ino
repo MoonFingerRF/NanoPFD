@@ -25,7 +25,11 @@
 #include "MyCanvas8.h"
 #include "State.h"
 #include "layout.h"
-#include "RLE332.h"
+#include "PackRLE.h"
+#define PACKRLE_MICROBENCH 0            // 1 = print head-to-head codec timings at boot
+#if PACKRLE_MICROBENCH
+#include "RLE332.h"                     // microbench comparison only
+#endif
 
 extern uint16_t color_index[];
 extern HWCDC USBSerial;
@@ -52,7 +56,11 @@ GFXcanvas8 generate_inc_map(int d, int sc);
 #define AMO_MADCTL  (0x00)                   // portrait (vendor rotation 1)
 #define AMO_OFF_X   16
 #define AMO_OFF_Y   0
-#define AMO_LINE_STRIDE  RLE332_MAX_BYTES(RGB_WIDTH)   // fixed per-line RLE slot = the size cap
+// Fixed per-line compressed slot. PackRLE's provable worst case is exactly flat-packed4
+// size — PRLE_STRIDE(450) = 225 B vs the old RLE332_MAX_BYTES(450) = 455 B, halving the
+// comp buffers. The palette is applied at PUSH time (prle_decode_lut8), so streams hold
+// raw 4-bit palette indices and a palette edit recolors whole frames atomically.
+#define AMO_SLOT         PRLE_STRIDE(RGB_WIDTH)
 #define AMO_PUSH_LPC     36                            // lines/push chunk (36*450=16200 <= AMO_SEND_BUF)
 
 static spi_device_handle_t gAmoSpi = nullptr;
@@ -178,13 +186,19 @@ float sy6970ReadVbat() {
 static MyCanvas8  *gCmbPfd    = nullptr;   // RGB_WIDTH x PFD_REGION_H (top)
 static MyCanvas8  *gCmbNd     = nullptr;   // RGB_WIDTH x ND_CANVAS_H  (bottom, overlaps up)
 static GFXcanvas8 *gCmbIncMap = nullptr;   // pitch-ladder texture
-// Double-buffered per-line RLE frame (PSRAM): line y occupies gComp[b] + y*AMO_LINE_STRIDE,
-// holding gLineLen[b][y] encoded bytes. gBounce is the internal-SRAM decode target for the push.
+// Double-buffered per-line PackRLE frame (PSRAM): line y occupies gComp[b] + y*AMO_SLOT,
+// holding gLineLen[b][y] encoded bytes of raw palette indices. gBounce is the internal-SRAM
+// decode target for the push (indices -> RGB332 via gIdx332 during decode).
 static uint8_t    *gComp[2]   = {nullptr, nullptr};
 static uint16_t   *gLineLen[2] = {nullptr, nullptr};
 static uint8_t    *gBounce     = nullptr;            // AMO_PUSH_LPC lines, internal SRAM
 static volatile int gDrawBuf  = 0;                   // buffer the cores draw into this frame
-static uint8_t     gIdx332[NUM_COLORS];    // palette index -> nearest RGB332
+// Palette index -> nearest RGB332, sized 16: nibble 0xF is PackRLE's escape and can never
+// decode as a literal, but the decoder takes a full lut[16] — pad the last entry.
+// gPair332 is the 256-entry literal pair table for prle_decode_lut8p (2 px per lookup).
+static_assert(NUM_COLORS <= 15, "PackRLE reserves nibble 0xF as the RLE escape");
+static uint8_t     gIdx332[16];
+static uint16_t    gPair332[256];
 
 // (Re)build the index->RGB332 lookup from the live RGB565 palette. Called once at init
 // and again whenever the config portal edits color_index[] (gPaletteDirty), on the render
@@ -195,60 +209,104 @@ void amoRebuildPalette() {
     uint8_t R3 = (c >> 13) & 0x07, G3 = (c >> 8) & 0x07, B2 = (c >> 3) & 0x03;
     gIdx332[i] = (R3 << 5) | (G3 << 2) | B2;
   }
+  for (int i = NUM_COLORS; i < 16; i++) gIdx332[i] = 0;   // incl. the 0xF escape slot
+  for (int b = 0; b < 256; b++)                            // literal pair table (2 px/lookup)
+    gPair332[b] = (uint16_t)(gIdx332[b >> 4] | (gIdx332[b & 0x0F] << 8));
 }
 
-// Encode nLines rows of an 8-bit index canvas into the per-line RLE frame at rows
-// [frameY0 .. frameY0+nLines). Fused: runs are found on the index bytes and gIdx332 is
-// applied only on emit, so a flat line costs ~nothing (skips its run) -> cheaper than a
-// straight index->RGB332 convert on our mostly-flat content.
+// Encode nLines canvas rows into the per-line PackRLE frame at rows
+// [frameY0 .. frameY0+nLines). Streams hold raw palette indices (the RGB332 palette is
+// applied by the push's decode). packed = the source canvas's 4-bit flag: the packed
+// encoder scans the nibbles directly (no unpack temp — half the bytes of the old
+// unpack-then-scan), the 8-bit encoder is the transitional/rollback ND path.
 static void amoEncodeRegion(const uint8_t *idx, int nLines, int frameY0,
                             uint8_t *comp, uint16_t *lineLen, bool packed) {
-  if (!packed) {                                   // 8-bit canvas (ND): encode straight from index
-    for (int r = 0; r < nLines; r++) {
-      int y = frameY0 + r;
-      lineLen[y] = (uint16_t)rle332_encode_indexed(idx + (size_t)r * RGB_WIDTH, RGB_WIDTH,
-                                                   comp + (size_t)y * AMO_LINE_STRIDE, gIdx332);
-    }
-    return;
-  }
-  // 4-bit PACKED canvas (PFD): unpack each row's nibbles (even x = HIGH nibble) into an 8-bit
-  // line, then RLE-encode. Only core1 (PFD) takes this path, so the stack temp isn't shared.
-  const int packStride = RGB_WIDTH >> 1;           // bytes per packed row (RGB_WIDTH is even)
-  uint8_t line8[RGB_WIDTH];
+  const size_t srcStride = packed ? (size_t)(RGB_WIDTH >> 1) : (size_t)RGB_WIDTH;
   for (int r = 0; r < nLines; r++) {
-    const uint8_t *pr = idx + (size_t)r * packStride;
-    for (int b = 0; b < packStride; b++) { uint8_t v = pr[b]; line8[2 * b] = v >> 4; line8[2 * b + 1] = v & 0x0F; }
-    int y = frameY0 + r;
-    lineLen[y] = (uint16_t)rle332_encode_indexed(line8, RGB_WIDTH, comp + (size_t)y * AMO_LINE_STRIDE, gIdx332);
+    const uint8_t *row = idx + (size_t)r * srcStride;
+    uint8_t *slot = comp + (size_t)(frameY0 + r) * AMO_SLOT;
+    lineLen[frameY0 + r] = (uint16_t)(packed ? prle_encode_flat(row, RGB_WIDTH, slot)
+                                             : prle_encode_idx8(row, RGB_WIDTH, slot));
   }
 }
 
 // Decode the RLE frame chunk-by-chunk into the internal bounce buffer and quad-DMA each chunk.
 // The DMA reads internal SRAM (not PSRAM); only the small compressed data is read from PSRAM,
 // so the push no longer fights the concurrent ND draw for PSRAM bandwidth.
+static unsigned long gPushDecUs = 0, gPushXfrUs = 0;   // PROF: decode vs QSPI split
 static void amoPushCompressed(const uint8_t *comp, const uint16_t *lineLen) {
   bool first = true;
+  unsigned long decUs = 0, t;
   amoCS(true);
   for (int y0 = 0; y0 < RGB_HEIGHT; y0 += AMO_PUSH_LPC) {
     int lines = RGB_HEIGHT - y0; if (lines > AMO_PUSH_LPC) lines = AMO_PUSH_LPC;
+    t = micros();
     for (int j = 0; j < lines; j++) {
       int y = y0 + j;
-      rle332_decode(comp + (size_t)y * AMO_LINE_STRIDE, lineLen[y],
-                    gBounce + (size_t)j * RGB_WIDTH, RGB_WIDTH);
+      // Decode indices -> RGB332 (runs = one memset each; literals batched 2 px/lookup
+      // through gPair332). A malformed line (can't happen from our encoders; defensive)
+      // blanks rather than pushing garbage.
+      if (!prle_decode_lut8p(comp + (size_t)y * AMO_SLOT, lineLen[y],
+                             RGB_WIDTH, gBounce + (size_t)j * RGB_WIDTH, gIdx332, gPair332))
+        memset(gBounce + (size_t)j * RGB_WIDTH, 0, RGB_WIDTH);
     }
-    spi_transaction_ext_t t; memset(&t, 0, sizeof(t));
+    decUs += micros() - t;
+    spi_transaction_ext_t tr; memset(&tr, 0, sizeof(tr));
     if (first) {
-      t.base.flags = SPI_TRANS_MODE_QIO; t.base.cmd = 0x32; t.base.addr = 0x002C00; first = false;
+      tr.base.flags = SPI_TRANS_MODE_QIO; tr.base.cmd = 0x32; tr.base.addr = 0x002C00; first = false;
     } else {
-      t.base.flags = SPI_TRANS_MODE_QIO | SPI_TRANS_VARIABLE_CMD |
-                     SPI_TRANS_VARIABLE_ADDR | SPI_TRANS_VARIABLE_DUMMY;
-      t.command_bits = 0; t.address_bits = 0; t.dummy_bits = 0;
+      tr.base.flags = SPI_TRANS_MODE_QIO | SPI_TRANS_VARIABLE_CMD |
+                      SPI_TRANS_VARIABLE_ADDR | SPI_TRANS_VARIABLE_DUMMY;
+      tr.command_bits = 0; tr.address_bits = 0; tr.dummy_bits = 0;
     }
-    t.base.tx_buffer = gBounce; t.base.length = (uint32_t)lines * RGB_WIDTH * 8;   // 8 bits/px
-    spi_device_polling_transmit(gAmoSpi, (spi_transaction_t *)&t);
+    tr.base.tx_buffer = gBounce; tr.base.length = (uint32_t)lines * RGB_WIDTH * 8;   // 8 bits/px
+    spi_device_polling_transmit(gAmoSpi, (spi_transaction_t *)&tr);
   }
   amoCS(false);
+  gPushDecUs = decUs;
 }
+
+#if PACKRLE_MICROBENCH
+// Head-to-head on-device codec timings over realistic line styles, PSRAM source like
+// the real ND canvas. TEMPORARY: deleted once the pipeline choice is settled.
+static void packrleMicrobench() {
+  const int W = RGB_WIDTH, REPS = 2000;
+  uint8_t *i8   = (uint8_t *)heap_caps_malloc(W, MALLOC_CAP_SPIRAM);       // 8-bit line (PSRAM, like ND)
+  uint8_t *pk   = (uint8_t *)heap_caps_malloc(W / 2, MALLOC_CAP_SPIRAM);   // packed line
+  uint8_t *comp = (uint8_t *)heap_caps_malloc(512, MALLOC_CAP_SPIRAM);     // slot (PSRAM, like gComp)
+  uint8_t *out  = (uint8_t *)heap_caps_malloc(W, MALLOC_CAP_INTERNAL);     // bounce (internal)
+  if (!i8 || !pk || !comp || !out) { USBSerial.println("ubench: alloc fail"); return; }
+  const char *names[4] = { "empty", "rose40", "dotted", "noise" };
+  for (int s = 0; s < 4; s++) {
+    for (int i = 0; i < W; i++) {
+      uint8_t c = 0;
+      if (s == 1)      c = (uint8_t)(((i * 40) / W) % 2 ? IGREY : IBLACK);   // ~40 runs
+      else if (s == 2) c = (uint8_t)((i >> 1) & 1 ? IYELLOW : IBLACK);        // 2-px dots (worst-ish)
+      else if (s == 3) c = (uint8_t)((i * 2654435761u >> 13) % 15);           // noise
+      i8[i] = c;
+      if (i & 1) pk[i >> 1] |= c; else pk[i >> 1] = (uint8_t)(c << 4);
+    }
+    unsigned long t, e332, e8, eflat, d332, dp;
+    size_t l332, lp8;
+    t = micros(); for (int r = 0; r < REPS; r++) l332 = rle332_encode_indexed(i8, W, comp, gIdx332);
+    e332 = micros() - t;
+    t = micros(); for (int r = 0; r < REPS; r++) lp8 = prle_encode_idx8(i8, W, comp);
+    e8 = micros() - t;
+    t = micros(); for (int r = 0; r < REPS; r++) lp8 = prle_encode_flat(pk, W, comp);
+    eflat = micros() - t;
+    l332 = rle332_encode_indexed(i8, W, comp, gIdx332);
+    t = micros(); for (int r = 0; r < REPS; r++) rle332_decode(comp, l332, out, W);
+    d332 = micros() - t;
+    lp8 = prle_encode_idx8(i8, W, comp);
+    t = micros(); for (int r = 0; r < REPS; r++) prle_decode_lut8p(comp, lp8, W, out, gIdx332, gPair332);
+    dp = micros() - t;
+    USBSerial.printf("ubench %-6s: enc332=%luns enc8=%luns encFlat=%luns | dec332=%luns decP=%luns | b332=%u bP=%u\n",
+                     names[s], e332 * 1000 / REPS, e8 * 1000 / REPS, eflat * 1000 / REPS,
+                     d332 * 1000 / REPS, dp * 1000 / REPS, (unsigned)l332, (unsigned)lp8);
+  }
+  heap_caps_free(i8); heap_caps_free(pk); heap_caps_free(comp); heap_caps_free(out);
+}
+#endif
 
 void combinedDisplayInit() {
   delay(1500);
@@ -293,16 +351,19 @@ void combinedDisplayInit() {
                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   gCmbPfd = &pfd;
   gCmbNd  = &nd;
-  // Per-line RLE frame buffers (PSRAM) + line-length tables (internal) + the internal-SRAM
-  // bounce buffer the push decodes into.
-  gComp[0] = (uint8_t *)heap_caps_malloc((size_t)RGB_HEIGHT * AMO_LINE_STRIDE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  gComp[1] = (uint8_t *)heap_caps_malloc((size_t)RGB_HEIGHT * AMO_LINE_STRIDE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  // Per-line PackRLE frame buffers (PSRAM; 225 B/line slots — half the old RLE332 455) +
+  // line-length tables (internal) + the internal-SRAM bounce buffer the push decodes into.
+  gComp[0] = (uint8_t *)heap_caps_malloc((size_t)RGB_HEIGHT * AMO_SLOT, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  gComp[1] = (uint8_t *)heap_caps_malloc((size_t)RGB_HEIGHT * AMO_SLOT, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   gLineLen[0] = (uint16_t *)heap_caps_malloc(RGB_HEIGHT * sizeof(uint16_t), MALLOC_CAP_INTERNAL);
   gLineLen[1] = (uint16_t *)heap_caps_malloc(RGB_HEIGHT * sizeof(uint16_t), MALLOC_CAP_INTERNAL);
   gBounce  = (uint8_t *)heap_caps_malloc((size_t)AMO_PUSH_LPC * RGB_WIDTH, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   amoSetAddr(0, 0, RGB_WIDTH - 1, RGB_HEIGHT - 1);   // address window is constant -> set ONCE
-  USBSerial.printf("AMOLED: combined %dx%d RGB332+RLE (stride=%d), PFD=4bit/%s, iram free=%u\n",
-                   RGB_WIDTH, RGB_HEIGHT, (int)AMO_LINE_STRIDE,
+#if PACKRLE_MICROBENCH
+  packrleMicrobench();
+#endif
+  USBSerial.printf("AMOLED: combined %dx%d RGB332+PackRLE (slot=%d), PFD=4bit/%s, iram free=%u\n",
+                   RGB_WIDTH, RGB_HEIGHT, (int)AMO_SLOT,
                    esp_ptr_internal(pfdBuf) ? "SRAM" : "PSRAM",
                    (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 }
@@ -318,8 +379,10 @@ void ndDrawTask(void *params) {
     xSemaphoreTake(gNdStart, portMAX_DELAY);
     unsigned long t0 = micros();
     drawNavigationDisplay(gCmbNd, &gCmbSnap);
+    unsigned long t1 = micros();
     amoEncodeRegion(gCmbNd->getBuffer(), ND_CANVAS_H, ND_TOP, gComp[gDrawBuf], gLineLen[gDrawBuf], /*packed=*/false);
     gNdDrawUs = micros() - t0;
+    gNdBlitUs = t1 - t0;                // telemetry "nd_blit=": ND draw-ONLY (encode = nd_draw - nd_blit)
     xSemaphoreGive(gNdDone);
   }
 }
@@ -333,12 +396,12 @@ void combinedTask(void *params) {
   unsigned long prevTime = millis();
   for (;;) {
 #if COMBINED_TEST_PATTERN
-    static uint8_t tmp[RGB_WIDTH];
+    static uint8_t tmp[RGB_WIDTH / 2];                      // packed 2 px/byte
     for (int y = 0; y < RGB_HEIGHT; y++) {
-      uint8_t v = y < RGB_HEIGHT / 4 ? 0xE0 : y < RGB_HEIGHT / 2 ? 0x1C
-                : y < 3 * RGB_HEIGHT / 4 ? 0x03 : 0xFF;
-      memset(tmp, v, RGB_WIDTH);
-      gLineLen[0][y] = (uint16_t)rle332_encode(tmp, RGB_WIDTH, gComp[0] + (size_t)y * AMO_LINE_STRIDE);
+      uint8_t c = y < RGB_HEIGHT / 4 ? IRED : y < RGB_HEIGHT / 2 ? IGREEN   // palette INDICES —
+                : y < 3 * RGB_HEIGHT / 4 ? IBLUE : IWHITE;                  // colored at push decode
+      memset(tmp, (uint8_t)((c << 4) | c), sizeof tmp);
+      gLineLen[0][y] = (uint16_t)prle_encode_flat(tmp, RGB_WIDTH, gComp[0] + (size_t)y * AMO_SLOT);
     }
     amoPushCompressed(gComp[0], gLineLen[0]);
     vTaskDelay(200);
@@ -364,6 +427,10 @@ void combinedTask(void *params) {
 
     gPfdDrawUs = tDraw - tPush;         // PFD draw + encode (core 1)
     gPfdBlitUs = tPush - t0;            // push of the previous frame
+    static int profN = 0;               // PROF: push decode-vs-QSPI split, ~1/s
+    if ((++profN & 15) == 0)
+      USBSerial.printf("prof: push=%luus dec=%luus xfer=%luus\n",
+                       gPfdBlitUs, gPushDecUs, gPfdBlitUs - gPushDecUs);
     unsigned long now = millis(), dt = now - prevTime; prevTime = now;
     if (dt > 0) gPfdFps = 0.9f * gPfdFps + 0.1f * (1000.0f / dt);
     vTaskDelay(1);

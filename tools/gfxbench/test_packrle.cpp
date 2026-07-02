@@ -1,0 +1,371 @@
+// ============================================================================
+//  test_packrle.cpp — fuzz / correctness suite for PackRLE + NanoCanvas (SPEC §4).
+//
+//  1. Codec roundtrip: random 15-color lines (solids / spans / noise / mixes),
+//     widths 1..640 including odd; encode_flat -> decode_flat == input; encoded
+//     size <= PRLE_STRIDE(w) ALWAYS; decode_lut8/lut32 match per-pixel reference
+//     conversions; encode_runs from the derived run-list is byte-identical to
+//     encode_flat; malformed streams (escape+0xF, N==0, overrun, truncation) are
+//     rejected by all three decoders; random-garbage decode never crashes (the
+//     sanitizer build in run_tests.sh proves no OOB).
+//  2. Canvas equivalence: identical random op sequences (fillScreen / H/V lines /
+//     fillRect / drawLine / pixels / pixel storms / rotation-matrix batches /
+//     flatten+raw-poke, random clipping incl. OOB coords) applied to the REAL
+//     MyCanvas8 (packed4, compiled from /MyCanvas8.h under the repo BOARD_D
+//     config — same (BOARD_C||BOARD_D) branch) and to NanoCanvas. After each
+//     frame: encodeFrame -> decode == real rows, then flatten -> memcmp buffers
+//     byte-identical. Plus the packed4==false delegate compared the same way.
+//
+//  Both canvas classes live in ONE translation unit: the real header is included
+//  with `#define MyCanvas8 RealCanvas8` (token rename; every method is defined
+//  in-class so no link-time symbols leak), then the shadow keeps the real name.
+//  NANO_SHADOW_NO_FONTS skips the guard-less Adafruit font headers the real
+//  header already pulled in.
+//
+//  Fixed RNG seed, no wall-clock anywhere: runs are fully reproducible.
+//  Build + run: tools/gfxbench/run_tests.sh
+// ============================================================================
+#include <cstdio>
+#include <cstring>
+#include <cstdint>
+#include <cstdlib>
+#include <cmath>
+#include <vector>
+
+#define MyCanvas8 RealCanvas8
+#include "MyCanvas8.h"                 // the REAL canvas (repo root via -I)
+#undef MyCanvas8
+#define NANO_SHADOW_NO_FONTS 1
+#include "nano_shadow/MyCanvas8.h"     // NanoCanvas (class MyCanvas8)
+#include "PackRLE.h"
+
+// ---- iteration counts (PRLE_QUICK = sanitizer build: same coverage, fewer iters)
+#ifdef PRLE_QUICK
+enum { CODEC_ITERS = 4000, TRUNC_ITERS = 300, GARBAGE_ITERS = 5000, FRAMES4 = 500, FRAMES8 = 200 };
+#else
+enum { CODEC_ITERS = 120000, TRUNC_ITERS = 3000, GARBAGE_ITERS = 50000, FRAMES4 = 10000, FRAMES8 = 3000 };
+#endif
+
+static int gChecks = 0;                // individual assertions that passed
+#define CHECK(cond, ...) do { if (!(cond)) { printf("FAIL %s:%d: ", __FILE__, __LINE__); \
+  printf(__VA_ARGS__); printf("\n"); exit(1); } gChecks++; } while (0)
+
+// ---- deterministic RNG (xorshift64, fixed seed) -----------------------------
+static uint64_t gRng = 0x243F6A8885A308D3ull;
+static inline uint32_t rnd() {
+  gRng ^= gRng << 13; gRng ^= gRng >> 7; gRng ^= gRng << 17;
+  return (uint32_t)(gRng >> 32);
+}
+static inline int rndi(int lo, int hi) { return lo + (int)(rnd() % (uint32_t)(hi - lo + 1)); }
+
+// =============================================================================
+//  Section 1 — codec
+// =============================================================================
+enum { MAXW = 640, MAXS = PRLE_STRIDE(MAXW) };
+
+static void genLine(uint8_t *px, int w) {
+  switch (rnd() & 3) {
+    case 0: { uint8_t c = (uint8_t)rndi(0, 14); memset(px, c, w); break; }       // solid
+    case 1: {                                                                    // spans
+      int i = 0;
+      while (i < w) {
+        uint8_t c = (uint8_t)rndi(0, 14);
+        int len = rndi(1, 96); if (i + len > w) len = w - i;
+        memset(px + i, c, len); i += len;
+      }
+      break;
+    }
+    case 2: for (int i = 0; i < w; i++) px[i] = (uint8_t)rndi(0, 14); break;     // noise
+    default: {                                                                   // spans+noise
+      int i = 0;
+      while (i < w) {
+        uint8_t c = (uint8_t)rndi(0, 14);
+        int len = rndi(1, 64); if (i + len > w) len = w - i;
+        memset(px + i, c, len); i += len;
+      }
+      for (int t = 0, n = rndi(0, w / 4 + 1); t < n; t++) px[rndi(0, w - 1)] = (uint8_t)rndi(0, 14);
+      break;
+    }
+  }
+}
+static void pack4(const uint8_t *px, int w, uint8_t *flat) {
+  memset(flat, 0, (size_t)PRLE_STRIDE(w));               // pad nibble = 0, like the decoder
+  for (int i = 0; i < w; i++) flat[i >> 1] |= (uint8_t)((i & 1) ? (px[i] & 0xF) : (px[i] << 4));
+}
+static int runsFromPx(const uint8_t *px, int w, uint16_t *runs) {
+  int n = 0;
+  for (int i = 0; i < w; i++)
+    if (i == 0 || px[i] != px[i - 1]) runs[n++] = (uint16_t)((i << 4) | px[i]);
+  return n;
+}
+
+static void testCodec() {
+  static uint8_t px[MAXW], flat[MAXS], enc[MAXS], enc2[MAXS], dec[MAXS], out8[MAXW];
+  static uint32_t out32[MAXS];
+  static uint16_t runs[MAXW];
+  uint8_t  lut[16];   for (int i = 0; i < 16; i++)  lut[i] = (uint8_t)rnd();
+  uint32_t clut[256]; for (int i = 0; i < 256; i++) clut[i] = rnd();
+
+  for (int it = 0; it < CODEC_ITERS; it++) {
+    int w = (it < MAXW) ? it + 1 : rndi(1, MAXW);        // sweep EVERY width (incl. odd), then random
+    genLine(px, w);
+    pack4(px, w, flat);
+    int stride = PRLE_STRIDE(w);
+
+    size_t eb = prle_encode_flat(flat, w, enc);
+    CHECK(eb <= (size_t)stride, "size bound: w=%d eb=%zu > %d", w, eb, stride);
+
+    memset(dec, 0xAA, sizeof dec);
+    CHECK(prle_decode_flat(enc, eb, w, dec), "decode_flat rejected valid stream w=%d", w);
+    CHECK(memcmp(dec, flat, (size_t)stride) == 0, "roundtrip mismatch w=%d it=%d", w, it);
+
+    memset(out8, 0x55, sizeof out8);
+    CHECK(prle_decode_lut8(enc, eb, w, out8, lut), "decode_lut8 rejected valid stream w=%d", w);
+    for (int i = 0; i < w; i++)
+      CHECK(out8[i] == lut[px[i]], "lut8 mismatch w=%d i=%d", w, i);
+
+    memset(out32, 0x33, sizeof out32);
+    CHECK(prle_decode_lut32(enc, eb, w, out32, clut), "decode_lut32 rejected valid stream w=%d", w);
+    for (int j = 0; j < stride; j++)                     // reference: comboLut[flat byte]
+      CHECK(out32[j] == clut[flat[j]], "lut32 mismatch w=%d byte=%d", w, j);
+
+    // run-list encoder must produce the byte-identical stream (same MIN_RUN rule)
+    int nRuns = runsFromPx(px, w, runs);
+    size_t eb2 = prle_encode_runs(runs, nRuns, w, enc2);
+    CHECK(eb2 == eb && memcmp(enc, enc2, eb) == 0,
+          "encode_runs != encode_flat w=%d (eb=%zu eb2=%zu)", w, eb, eb2);
+  }
+  printf("  codec roundtrip: %d iters (flat+runs+lut8+lut32, widths 1..%d incl odd) OK\n",
+         CODEC_ITERS, MAXW);
+}
+
+static void testMalformed() {
+  uint8_t d8[MAXW]; uint8_t df[MAXS]; uint32_t d32[MAXS];
+  uint8_t  lut[16] = {0};
+  uint32_t clut[256] = {0};
+  // hand-crafted rejects (each hits all three decoders)
+  struct { const uint8_t *b; size_t nb; int w; const char *why; } bad[4];
+  static const uint8_t b_escF[] = {0xFF, 0x00, 0x10};    // escape then c==0xF (reserved)
+  static const uint8_t b_n0[]   = {0xF2, 0x00, 0x00};    // run with N == 0
+  static const uint8_t b_over[] = {0xF2, 0x00, 0xA0};    // run N=10 into w=5 (overrun)
+  static const uint8_t b_tresc[] = {0x1F};               // escape at the last nibble (truncated)
+  bad[0] = {b_escF, sizeof b_escF, 8, "escape+0xF"};
+  bad[1] = {b_n0,   sizeof b_n0,   8, "N==0"};
+  bad[2] = {b_over, sizeof b_over, 5, "overrun"};
+  bad[3] = {b_tresc, sizeof b_tresc, 8, "truncated escape"};
+  for (auto &t : bad) {
+    CHECK(!prle_decode_flat (t.b, t.nb, t.w, df),        "decode_flat accepted %s", t.why);
+    CHECK(!prle_decode_lut8 (t.b, t.nb, t.w, d8, lut),   "decode_lut8 accepted %s", t.why);
+    CHECK(!prle_decode_lut32(t.b, t.nb, t.w, d32, clut), "decode_lut32 accepted %s", t.why);
+  }
+  // empty stream with pixels expected
+  CHECK(!prle_decode_flat(b_n0, 0, 4, df), "decode_flat accepted empty stream");
+
+  // truncation fuzz: any byte shortening of a valid stream must be rejected
+  // (bytes = ceil(nibbles/2), so dropping a byte always loses a meaningful nibble)
+  static uint8_t px[MAXW], flat[MAXS], enc[MAXS];
+  for (int it = 0; it < TRUNC_ITERS; it++) {
+    int w = rndi(1, MAXW);
+    genLine(px, w); pack4(px, w, flat);
+    size_t eb = prle_encode_flat(flat, w, enc);
+    size_t cut = 1 + (rnd() % eb);
+    CHECK(!prle_decode_flat (enc, eb - cut, w, df),        "truncation accepted (flat)");
+    CHECK(!prle_decode_lut8 (enc, eb - cut, w, d8, lut),   "truncation accepted (lut8)");
+    CHECK(!prle_decode_lut32(enc, eb - cut, w, d32, clut), "truncation accepted (lut32)");
+  }
+  // garbage fuzz: random bytes must never crash / write OOB (asan build proves it)
+  uint8_t g[64];
+  int accepted = 0;
+  for (int it = 0; it < GARBAGE_ITERS; it++) {
+    size_t nb = (size_t)rndi(0, 64);
+    for (size_t i = 0; i < nb; i++) g[i] = (uint8_t)rnd();
+    int w = rndi(1, MAXW);
+    accepted += prle_decode_flat(g, nb, w, df);
+    (void)prle_decode_lut8 (g, nb, w, d8, lut);
+    (void)prle_decode_lut32(g, nb, w, d32, clut);
+  }
+  printf("  malformed: 4 crafted + %d truncations rejected; %d garbage decodes safe (%d parsed)\n",
+         TRUNC_ITERS, GARBAGE_ITERS, accepted);
+}
+
+// =============================================================================
+//  Section 2 — canvas equivalence (REAL MyCanvas8 vs NanoCanvas, identical ops)
+// =============================================================================
+struct Op {                              // parameters drawn ONCE, applied to both canvases
+  int kind;
+  int16_t x, y, w, h;
+  uint16_t col;
+  float ang, cx, cy;
+  std::vector<int16_t> pts;              // pixel storm / rotated-batch coordinates
+};
+static Op makeOp(int W, int H) {
+  Op o{};
+  o.kind = rndi(0, 8);
+  o.x = (int16_t)rndi(-40, W + 40);
+  o.y = (int16_t)rndi(-40, H + 40);
+  o.w = (int16_t)rndi(-5, 200);
+  o.h = (int16_t)rndi(-5, 200);
+  o.col = (uint16_t)rndi(0, 14);
+  if (o.kind == 6) {                     // text-like pixel storm around a point
+    int cx = rndi(0, W - 1), cy = rndi(0, H - 1);
+    for (int t = 0; t < 80; t++) {
+      o.pts.push_back((int16_t)(cx + rndi(-14, 14)));
+      o.pts.push_back((int16_t)(cy + rndi(-14, 14)));
+    }
+  } else if (o.kind == 7) {              // rotation-matrix batch (compass ticks)
+    o.ang = (float)rndi(0, 359) * 3.14159265f / 180.0f;
+    o.cx = (float)rndi(0, W - 1);
+    o.cy = (float)rndi(0, H - 1);
+    for (int t = 0; t < 12; t++) {
+      o.pts.push_back((int16_t)rndi(-20, W + 20));
+      o.pts.push_back((int16_t)rndi(-20, H + 20));
+    }
+  }
+  return o;
+}
+template <class C> static void applyOp(C &c, const Op &o) {
+  switch (o.kind) {
+    case 0: c.drawFastHLine(o.x, o.y, o.w, o.col); break;
+    case 1: c.drawFastVLine(o.x, o.y, o.h, o.col); break;
+    case 2: c.fillRect(o.x, o.y, o.w, o.h, o.col); break;   // base GFX -> drawFastVLine
+    case 3: c.drawPixel(o.x, o.y, o.col); break;
+    case 4: c.writePixel(o.x, o.y, o.col); break;
+    case 5: c.fastDrawPixel(o.x, o.y, o.col); c.putNib((int16_t)(o.x + 1), o.y, (uint8_t)o.col); break;
+    case 6: for (size_t i = 0; i + 1 < o.pts.size(); i += 2) c.writePixel(o.pts[i], o.pts[i + 1], o.col); break;
+    case 7:                                                 // through the rotation matrix
+      c.setRotationMatrix(o.ang, o.cx, o.cy);
+      for (size_t i = 0; i + 1 < o.pts.size(); i += 2) c.drawPixel(o.pts[i], o.pts[i + 1], o.col);
+      c.drawFastHLine(o.x, o.y, o.w, o.col);
+      c.drawFastVLine(o.x, o.y, o.h, o.col);
+      c.setRotationMatrix();                                // back to identity
+      break;
+    case 8: c.drawLine(o.x, o.y, (int16_t)(o.x + o.w), (int16_t)(o.y + o.h), o.col); break;   // base GFX -> writePixel
+  }
+}
+
+struct Pair4 {                            // one packed4 real/nano canvas pair
+  int W, H, stride;
+  RealCanvas8 *R; MyCanvas8 *N;
+  uint8_t *rb, *nb;
+  Pair4(int w, int h) : W(w), H(h), stride(PRLE_STRIDE(w)) {
+    rb = new uint8_t[(size_t)stride * h];
+    nb = new uint8_t[(size_t)stride * h];
+    memset(rb, 0, (size_t)stride * h);
+    memset(nb, 0, (size_t)stride * h);
+    R = new RealCanvas8((uint16_t)w, (uint16_t)h, false); R->packed4 = true; R->useBuffer(rb);
+    N = new MyCanvas8  ((uint16_t)w, (uint16_t)h, false); N->packed4 = true; N->useBuffer(nb);
+  }
+};
+
+static void testCanvasPacked4() {
+  // even widths only: the real canvas indexes nibbles GLOBALLY (i = y*W+x), which
+  // equals NanoCanvas's per-line-slot layout iff W is even (all real panels are).
+  Pair4 *pairs[3] = { new Pair4(480, 640), new Pair4(100, 80), new Pair4(16, 12) };
+  static uint8_t comp[PRLE_STRIDE(480) * 640];
+  static uint16_t lineLen[640];
+  static uint8_t decLine[PRLE_STRIDE(480)];
+  long runsLines = 0, totLines = 0;
+
+  for (int f = 0; f < FRAMES4; f++) {
+    Pair4 &p = *pairs[rnd() % 3];
+    if (rnd() % 8) {                     // most frames start from a fresh fill
+      uint16_t c = (uint16_t)rndi(0, 14);
+      p.R->fillScreen(c); p.N->fillScreen(c);
+    }
+    int nOps = rndi(0, 40);
+    for (int i = 0; i < nOps; i++) {
+      if (rnd() % 12 == 0) {             // flatten + raw poke (attitude-sampler contract)
+        int y0 = rndi(0, p.H - 1), y1 = rndi(y0 + 1, p.H);
+        p.N->flatten(y0, y1);
+        for (int t = 0; t < 16; t++) {
+          int yy = rndi(y0, y1 - 1), bb = rndi(0, p.stride - 1);
+          uint8_t v = (uint8_t)((rndi(0, 14) << 4) | rndi(0, 14));   // palette nibbles only
+          p.rb[(size_t)yy * p.stride + bb] = v;
+          p.nb[(size_t)yy * p.stride + bb] = v;
+        }
+        continue;
+      }
+      Op o = makeOp(p.W, p.H);
+      applyOp(*p.R, o);
+      applyOp(*p.N, o);
+    }
+    // stats + encode BEFORE flatten (so RUNS lines exercise prle_encode_runs)
+    for (int y = 0; y < p.H; y++) { runsLines += p.N->lineIsRuns(y); totLines++; }
+    int y0 = 0, y1 = p.H;
+    if (rnd() % 4 == 0) { y0 = rndi(0, p.H - 1); y1 = rndi(y0 + 1, p.H); }
+    p.N->encodeFrame(comp, lineLen, (size_t)p.stride, y0, y1);
+    for (int y = y0; y < y1; y++) {
+      CHECK(lineLen[y - y0] <= p.stride, "encodeFrame bound f=%d y=%d len=%d", f, y, lineLen[y - y0]);
+      CHECK(prle_decode_flat(comp + (size_t)(y - y0) * p.stride, lineLen[y - y0], p.W, decLine),
+            "encodeFrame stream rejected f=%d y=%d", f, y);
+      CHECK(memcmp(decLine, p.rb + (size_t)y * p.stride, (size_t)p.stride) == 0,
+            "encode->decode != real canvas f=%d y=%d (W=%d)", f, y, p.W);
+    }
+    // flatten via getBuffer() -> byte-identical to the real flat packed4 canvas
+    uint8_t *nbuf = p.N->getBuffer();
+    CHECK(nbuf == p.nb, "getBuffer returned wrong pointer");
+    CHECK(memcmp(p.rb, p.nb, (size_t)p.stride * p.H) == 0,
+          "flattened canvas != real f=%d (W=%d H=%d)", f, p.W, p.H);
+  }
+  printf("  canvas equivalence (packed4): %d frames on 480x640/100x80/16x12 OK "
+         "(%.1f%% lines RUNS at finalize)\n", FRAMES4, 100.0 * runsLines / totLines);
+}
+
+static void testCanvas8bit() {           // packed4 == false must delegate identically
+  const int W = 480, H = 640;
+  static uint8_t rb[(size_t)W * H], nb[(size_t)W * H];
+  memset(rb, 0, sizeof rb); memset(nb, 0, sizeof nb);
+  RealCanvas8 R(W, H, false); R.useBuffer(rb);           // packed4 defaults to false
+  MyCanvas8   N(W, H, false); N.useBuffer(nb);
+  for (int f = 0; f < FRAMES8; f++) {
+    if (rnd() % 8) { uint16_t c = (uint16_t)rndi(0, 14); R.fillScreen(c); N.fillScreen(c); }
+    int nOps = rndi(0, 40);
+    for (int i = 0; i < nOps; i++) {
+      Op o = makeOp(W, H);
+      applyOp(R, o);
+      applyOp(N, o);
+    }
+    CHECK(N.getBuffer() == nb, "8-bit getBuffer pointer");
+    CHECK(memcmp(rb, nb, sizeof rb) == 0, "8-bit delegate mismatch f=%d", f);
+  }
+  printf("  canvas equivalence (packed4=false delegate): %d frames on 480x640 OK\n", FRAMES8);
+}
+
+static void testCanvasMechanics() {      // direct spec-conformance checks (§3)
+  const int W = 480, H = 32, S = PRLE_STRIDE(480);
+  static uint8_t nb[S * H];
+  MyCanvas8 N(W, H, false); N.packed4 = true; N.useBuffer(nb);
+  N.fillScreen(3);
+  for (int y = 0; y < H; y++)
+    CHECK(N.lineIsRuns(y) && N.lineRuns(y) == 1, "fillScreen -> 1 run per line (y=%d)", y);
+  // adjacent same-color splices must merge, not grow the list
+  N.drawFastHLine(10, 0, 20, 5);
+  N.drawFastHLine(30, 0, 20, 5);
+  CHECK(N.lineRuns(0) == 3, "merge splice: expected 3 runs, got %d", N.lineRuns(0));
+  // alternate colors until the line explodes to FLAT at RUN_CAP
+  for (int x = 0; x < 200; x += 2) N.drawPixel((int16_t)x, 1, 7);
+  CHECK(!N.lineIsRuns(1), "RUN_CAP explode: line should be FLAT");
+  CHECK(N.lineIsRuns(2), "explode must not leak to other lines");
+  // bufBytes parity with the real canvas
+  CHECK(MyCanvas8::bufBytes(480, 640, true)  == RealCanvas8::bufBytes(480, 640, true) &&
+        MyCanvas8::bufBytes(480, 640, false) == RealCanvas8::bufBytes(480, 640, false),
+        "bufBytes mismatch");
+  printf("  canvas mechanics: fillScreen=1run, splice merge, RUN_CAP explode, bufBytes OK\n");
+}
+
+int main() {
+  printf("PackRLE + NanoCanvas fuzz suite (seed fixed)%s\n",
+#ifdef PRLE_QUICK
+         " [QUICK/sanitizer]"
+#else
+         ""
+#endif
+  );
+  testCodec();
+  testMalformed();
+  testCanvasMechanics();
+  testCanvasPacked4();
+  testCanvas8bit();
+  printf("ALL PASS (%d checks)\n", gChecks);
+  return 0;
+}

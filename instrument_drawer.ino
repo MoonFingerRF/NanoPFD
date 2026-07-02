@@ -909,7 +909,7 @@ static void mapLine(MyCanvas8 *c, int x0, int y0, int x1, int y1, uint8_t col,
   int err = dx + dy, n = 0;
   for (;;) {
     if ((!dashed || !(n & 4)) && mapInCirc(x0, y0, cx, cy, r2)) {
-#if BOARD_C && !defined(SVG_RENDER)
+#if (BOARD_C || BOARD_D) && !defined(SVG_RENDER)
       if (c->packed4 && c->identity) c->putNib(x0, y0, col);   // inline nibble write (skip virtual drawPixel)
       else
 #endif
