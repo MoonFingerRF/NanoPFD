@@ -84,9 +84,17 @@ bool icmBegin() {
     if (icm20948.initializeDMP() != ICM_20948_Stat_Ok) continue;
     icmLoadBias();                          // restore saved compass/gyro/accel cal (if any)
     bool ok = true;
+    // initializeDMP() sets the DMP base rate to 1125/(1+19) = 56.25 Hz — fine when the
+    // display ran ~13 fps, but the render loop now draws ~48 fps and the attitude source
+    // must outpace it or frames repeat identical data. SMPLRT_DIV 9 -> 112.5 Hz base
+    // (~2.3x the fps). Quat9's gyro+mag fusion is rate-agnostic; we deliberately avoid
+    // the more aggressive DIV 4 (225 Hz), which strays further from the DMP firmware's
+    // calibration timing assumptions for little visual gain.
+    ICM_20948_smplrt_t smplrt; smplrt.g = 9; smplrt.a = 9;
+    ok &= (icm20948.setSampleRate((ICM_20948_Internal_Acc | ICM_20948_Internal_Gyr), smplrt) == ICM_20948_Stat_Ok);
     ok &= (icm20948.enableDMPSensor(INV_ICM20948_SENSOR_ORIENTATION) == ICM_20948_Stat_Ok);         // RV: attitude + heading (Quat9)
     ok &= (icm20948.enableDMPSensor(INV_ICM20948_SENSOR_RAW_ACCELEROMETER) == ICM_20948_Stat_Ok);   // g-meter / slip ball
-    ok &= (icm20948.setDMPODRrate(DMP_ODR_Reg_Quat9, 0) == ICM_20948_Stat_Ok);  // 0 = max rate
+    ok &= (icm20948.setDMPODRrate(DMP_ODR_Reg_Quat9, 0) == ICM_20948_Stat_Ok);  // 0 = max (the base rate)
     ok &= (icm20948.setDMPODRrate(DMP_ODR_Reg_Accel, 0) == ICM_20948_Stat_Ok);
     ok &= (icm20948.enableFIFO()  == ICM_20948_Stat_Ok);
     ok &= (icm20948.enableDMP()   == ICM_20948_Stat_Ok);
@@ -126,6 +134,7 @@ bool icmUpdate(state *s) {
     }
   } while (icm20948.status == ICM_20948_Stat_FIFOMoreDataAvail && ++guard < 32);
   if (!gotQ && !gotA) return false;
+  if (gotQ) gImuCount++;             // fresh-attitude telemetry (imu=)
 
   // ---- attitude + heading from the fused 9-axis quaternion (RV) --------------
   if (gotQ) {

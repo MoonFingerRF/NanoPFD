@@ -217,6 +217,7 @@ bool qmiUpdate(state *s, bool calibrating) {
   qmi_ahrs_us = now;
   if (dt > 0.2f) dt = 0.2f;                          // clamp after long gaps
   mahonyUpdate(gx, gy, gz, ax, ay, az, dt);
+  gImuCount++;                                       // fresh-attitude telemetry (imu=)
 
   if (calibrating) {
     float up[3];   qmiUpBody(up);                    // QMI body "up"
@@ -317,6 +318,7 @@ void updateIMU(state *s) {
         }
       case SH2_GRAVITY:
         {
+          gImuCount++;                       // fresh-attitude telemetry (imu=)
           float gx = sensorValue.un.gravity.x;
           float gy = sensorValue.un.gravity.y;
           float gz = sensorValue.un.gravity.z;

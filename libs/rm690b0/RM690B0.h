@@ -9,7 +9,10 @@
 //     the SPI driver toggle it per transaction breaks the stream).
 //   - POLLING transfers only: sustained QUEUED QSPI DMA on this panel never
 //     signals completion (post_cb never fires; get_trans_result deadlocks), so
-//     don't "upgrade" this to async — it was tried exhaustively.
+//     don't "upgrade" this to async — it was tried exhaustively. For CPU overlap
+//     use ramWriteStart()/ramWriteEnd(): they SPLIT a polling transfer (the DMA
+//     shifts autonomously between the two calls) while staying on the working
+//     polling path.
 //   - 8 bpp RGB332 (0x3A = 0x02) is supported by the controller and halves the
 //     wire time vs RGB565; pass your MADCTL/offsets for the module's mounting.
 //   - GPIO-matrix routed pins cap the effective clock near 40 MHz; requesting
@@ -97,24 +100,36 @@ public:
   // first chunk carries the QIO RAMWR command, continuation chunks are headerless.
   void ramBegin() { cs(true); }
   void ramWrite(const uint8_t *buf, uint32_t bytes, bool first) {
-    spi_transaction_ext_t t; memset(&t, 0, sizeof(t));
-    if (first) {
-      t.base.flags = SPI_TRANS_MODE_QIO;
-      t.base.cmd = 0x32; t.base.addr = 0x002C00;
-    } else {
-      t.base.flags = SPI_TRANS_MODE_QIO | SPI_TRANS_VARIABLE_CMD |
-                     SPI_TRANS_VARIABLE_ADDR | SPI_TRANS_VARIABLE_DUMMY;
-      t.command_bits = 0; t.address_bits = 0; t.dummy_bits = 0;
-    }
-    t.base.tx_buffer = buf; t.base.length = bytes * 8;
-    spi_device_polling_transmit(spi, (spi_transaction_t *)&t);
+    ramWriteStart(buf, bytes, first);
+    ramWriteEnd();
   }
+  // SPLIT-POLLING variant: start the transfer, return immediately (the SPI DMA
+  // shifts it out autonomously), do CPU work, then ramWriteEnd() spins only for
+  // whatever remains. This is how the caller overlaps preparing chunk n+1 under
+  // chunk n's wire time — WITHOUT the queued/ISR path, which this panel breaks
+  // (see the header). Rules: exactly one transfer in flight; `buf` and this
+  // object must stay untouched until ramWriteEnd(); same-device polling only.
+  void ramWriteStart(const uint8_t *buf, uint32_t bytes, bool first) {
+    memset(&inflight, 0, sizeof(inflight));
+    if (first) {
+      inflight.base.flags = SPI_TRANS_MODE_QIO;
+      inflight.base.cmd = 0x32; inflight.base.addr = 0x002C00;
+    } else {
+      inflight.base.flags = SPI_TRANS_MODE_QIO | SPI_TRANS_VARIABLE_CMD |
+                            SPI_TRANS_VARIABLE_ADDR | SPI_TRANS_VARIABLE_DUMMY;
+      inflight.command_bits = 0; inflight.address_bits = 0; inflight.dummy_bits = 0;
+    }
+    inflight.base.tx_buffer = buf; inflight.base.length = bytes * 8;
+    spi_device_polling_start(spi, (spi_transaction_t *)&inflight, portMAX_DELAY);
+  }
+  void ramWriteEnd() { spi_device_polling_end(spi, portMAX_DELAY); }
   void ramEnd() { cs(false); }
 
   spi_device_handle_t handle() { return spi; }
 
 private:
   spi_device_handle_t spi = nullptr;
+  spi_transaction_ext_t inflight {};   // must outlive polling_start..polling_end
   Pins pins {};
   uint16_t xOff = 0, yOff = 0;
   inline void cs(bool low) { digitalWrite(pins.cs, low ? LOW : HIGH); }

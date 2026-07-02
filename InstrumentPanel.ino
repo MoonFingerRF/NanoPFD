@@ -183,6 +183,8 @@ static inline void busUnlock() {}
 float gPfdFps = 0;
 float gNdFps  = 0;
 volatile uint32_t gSensCount = 0;   // sensorTask loop count (-> sensor publish rate in telemetry)
+volatile uint32_t gImuCount  = 0;   // fresh IMU attitude samples reaching the state (imu= in telemetry):
+                                    // must stay comfortably above the display fps or frames repeat data
 // Diagnostic timing (microseconds) for the PFD render vs blit
 volatile unsigned long gPfdDrawUs = 0;
 volatile unsigned long gPfdBlitUs = 0;
@@ -665,12 +667,13 @@ void loop() {
 #else
     int isrc = imuSource();
     const char *src = isrc == 1 ? "BNO" : isrc == 2 ? "QMI" : isrc == 3 ? "ICM" : "--";
-    static uint32_t lastSensCount = 0; static unsigned long lastSensT = 0;
+    static uint32_t lastSensCount = 0, lastImuCount = 0; static unsigned long lastSensT = 0;
     unsigned long sdt = millis() - lastSensT;
     int sensHz = sdt ? (int)((gSensCount - lastSensCount) * 1000UL / sdt) : 0;
-    lastSensCount = gSensCount; lastSensT = millis();
-    USBSerial.printf("pfd_fps=%.1f nd_fps=%.1f sens=%dHz draw=%luus blit=%luus nd_draw=%luus nd_blit=%luus iram=%u psram=%u/%u IMU=%d(%s) BPS=%d ASI=%d(%.1fmph) GPS=%d uasi=%d\n",
-                     gPfdFps, gNdFps, sensHz, gPfdDrawUs, gPfdBlitUs, gNdDrawUs, gNdBlitUs,
+    int imuHz  = sdt ? (int)((gImuCount  - lastImuCount)  * 1000UL / sdt) : 0;
+    lastSensCount = gSensCount; lastImuCount = gImuCount; lastSensT = millis();
+    USBSerial.printf("pfd_fps=%.1f nd_fps=%.1f sens=%dHz imu=%dHz draw=%luus blit=%luus nd_draw=%luus nd_blit=%luus iram=%u psram=%u/%u IMU=%d(%s) BPS=%d ASI=%d(%.1fmph) GPS=%d uasi=%d\n",
+                     gPfdFps, gNdFps, sensHz, imuHz, gPfdDrawUs, gPfdBlitUs, gNdDrawUs, gNdBlitUs,
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                      (unsigned)ESP.getFreePsram(), (unsigned)ESP.getPsramSize(),
                      gLocal.IMU, src, gLocal.BPS, gLocal.ASI, gLocal.air_speed, gLocal.GPS, (int)gUnitAsi);
