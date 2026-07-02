@@ -8,10 +8,12 @@
 //  lives here.
 //
 //  PERF / OVERLAP: the push is a POLLING transfer (queued QSPI DMA is broken on
-//  this panel — see RM690B0.h), overlapped via the SECOND CORE: core 1 pushes the
-//  PREVIOUS (complete, double-buffered) frame while core 0 draws this frame's ND;
-//  the ND pass is skipped entirely on frames where its inputs are unchanged
-//  (ndFrameKey below).
+//  this panel — see RM690B0.h), split-polling-pipelined and dirty-band-reduced
+//  (NanoGFX PackFlush). The ND is fully DECOUPLED: core 0 free-runs the map at its
+//  own cadence into a staging buffer whenever its inputs change (ndFrameChanged),
+//  and core 1 — which never waits — picks up the newest staged rows each frame.
+//  Display rate = PFD rate; the map region updates at the ND's own rate, like real
+//  avionics (the ADI outruns the map).
 // ============================================================================
 #include "config.h"
 #if BOARD_D
@@ -67,7 +69,6 @@ static GFXcanvas8 *gCmbIncMap = nullptr;   // pitch-ladder texture
 static uint8_t    *gComp[2]   = {nullptr, nullptr};
 static uint16_t   *gLineLen[2] = {nullptr, nullptr};
 static uint8_t    *gBounce     = nullptr;            // 2x AMO_PUSH_LPC lines, internal (ping-pong)
-static volatile int gDrawBuf  = 0;                   // buffer the cores draw into this frame
 // Palette index -> nearest RGB332, sized 16: nibble 0xF is PackRLE's escape and can never
 // decode as a literal, but the decoder takes a full lut[16] — pad the last entry.
 // gPair332 is the 256-entry literal pair table for prle_decode_lut8p (2 px per lookup).
@@ -216,43 +217,52 @@ void combinedDisplayInit() {
                    (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 }
 
-// Each core encodes its own region (cores are balanced; scheduling rebalances don't
-// help). core1 draws+encodes PFD and pushes the previous frame; core0 draws+encodes ND.
-static SemaphoreHandle_t gNdStart = nullptr;
-static SemaphoreHandle_t gNdDone  = nullptr;
-static state gCmbSnap;
-
-// ND change detection is shared render-loop logic: ndFrameKey() lives in
-// instrument_drawer.ino so every combined board skips identical frames identically.
-
-// The ND encode is SPLIT across the cores: core 0 (this task) encodes the bottom
-// half right after drawing while core 1 — which otherwise idles waiting on gNdDone
-// during heavy map frames — encodes the top half after it finishes the PFD. The two
-// halves write disjoint gComp rows and the canvas is read-only during encode.
-static SemaphoreHandle_t gNdDrawn = nullptr;   // ND draw finished -> core1 may encode its half
-#define ND_ENC_SPLIT (ND_CANVAS_H / 2)
+// DECOUPLED ND: core 0 free-runs the map. Whenever the ND's inputs change
+// (ndFrameChanged — the shared skip logic in instrument_drawer.ino), it draws +
+// encodes the whole ND into one of TWO staging buffers and signals core 1, which
+// copies the newest staged rows (encoded bytes only — tens of KB, ~0.5 ms) into
+// the frame it is assembling. Core 1 NEVER waits: with no fresh ND it reuses the
+// previous rows, which PackFlush then skips on the wire entirely. A binary
+// semaphore collapses multiple completions to "newest wins"; a stage buffer is
+// only reused after a further full ND draw (~25 ms), far longer than the pickup.
+static SemaphoreHandle_t gNdFresh = nullptr;       // staged ND ready for pickup
+static uint8_t    *gNdStage[2]    = {nullptr, nullptr};   // ND_CANVAS_H x AMO_SLOT (PSRAM)
+static uint16_t   *gNdStageLen[2] = {nullptr, nullptr};
+static volatile int gNdStageIdx   = 0;             // which stage holds the newest ND
+static volatile int gNdSkips      = 0;             // PROF: skip-poll count between prints
+static state gCmbSnap;                             // core 1's PFD snapshot
+static state gNdSnap;                              // core 0's own ND snapshot
 
 void ndDrawTask(void *params) {
+  init_state(&gNdSnap);
+  int sb = 0;
   for (;;) {
-    xSemaphoreTake(gNdStart, portMAX_DELAY);
+    getState(&gNdSnap);
+    if (!ndFrameChanged(&gNdSnap)) { gNdSkips++; vTaskDelay(2); continue; }
     unsigned long t0 = micros();
-    drawNavigationDisplay(gCmbNd, &gCmbSnap);
+    drawNavigationDisplay(gCmbNd, &gNdSnap);
     unsigned long t1 = micros();
-    xSemaphoreGive(gNdDrawn);           // release core1 to encode the TOP half
-    gCmbNd->encodeFrame(gComp[gDrawBuf] + (size_t)(ND_TOP + ND_ENC_SPLIT) * AMO_SLOT,
-                        gLineLen[gDrawBuf] + ND_TOP + ND_ENC_SPLIT, AMO_SLOT,
-                        ND_ENC_SPLIT, ND_CANVAS_H);
+    gCmbNd->encodeFrame(gNdStage[sb], gNdStageLen[sb], AMO_SLOT, 0, ND_CANVAS_H);
     gNdDrawUs = micros() - t0;
     gNdBlitUs = t1 - t0;                // telemetry "nd_blit=": ND draw-ONLY (encode = nd_draw - nd_blit)
-    xSemaphoreGive(gNdDone);
+    gNdStageIdx = sb;
+    xSemaphoreGive(gNdFresh);
+    static unsigned long lastNd = 0;    // nd_fps telemetry = actual ND redraw rate
+    unsigned long nn = millis();
+    if (lastNd && nn > lastNd) gNdFps = 0.9f * gNdFps + 0.1f * (1000.0f / (nn - lastNd));
+    lastNd = nn;
+    sb ^= 1;
   }
 }
 
 void combinedTask(void *params) {
   init_state(&gCmbSnap);
-  gNdStart = xSemaphoreCreateBinary();
-  gNdDone  = xSemaphoreCreateBinary();
-  gNdDrawn = xSemaphoreCreateBinary();
+  gNdFresh = xSemaphoreCreateBinary();
+  for (int b = 0; b < 2; b++) {
+    gNdStage[b]    = (uint8_t *)heap_caps_malloc((size_t)ND_CANVAS_H * AMO_SLOT,
+                                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    gNdStageLen[b] = (uint16_t *)heap_caps_malloc(ND_CANVAS_H * sizeof(uint16_t), MALLOC_CAP_INTERNAL);
+  }
   xTaskCreatePinnedToCore(ndDrawTask, "ndDraw", STACK_ND, NULL, PRIO_ND, NULL, CORE_SENSORS);
   int  cur = 0; bool pending = false;
   unsigned long prevTime = millis();
@@ -273,21 +283,6 @@ void combinedTask(void *params) {
     getState(&gCmbSnap);                                                 // (palette applies at push decode
     unsigned long t0 = micros();                                         //  here — no redraw needed)
 
-    // Skip the whole core-0 ND pass when its inputs hash unchanged (ndFrameChanged
-    // also quantizes the snapshot heading so drawn == keyed).
-    static uint8_t  ndStale[2] = { 1, 1 };   // buffer's ND rows older than the newest ND?
-    static int      ndSkips = 0;
-    bool ndRedraw = ndFrameChanged(&gCmbSnap);
-    if (ndRedraw) {                          // nd_fps telemetry = ND REDRAW rate (skips lower it)
-      static unsigned long lastNd = 0; unsigned long nn = millis();
-      if (lastNd && nn > lastNd) gNdFps = 0.9f * gNdFps + 0.1f * (1000.0f / (nn - lastNd));
-      lastNd = nn;
-    }
-
-    gDrawBuf = cur;
-    if (ndRedraw) xSemaphoreGive(gNdStart);   // core 0: draw + encode ND of `cur` (in parallel)
-    else ndSkips++;
-
     if (pending) amoPushCompressed(gComp[1 - cur], gLineLen[1 - cur]);   // push prev (overlaps ND draw)
     unsigned long tPush = micros();
 
@@ -295,16 +290,19 @@ void combinedTask(void *params) {
     gCmbPfd->encodeFrame(gComp[cur], gLineLen[cur], AMO_SLOT, 0, ND_TOP);
     unsigned long tDraw = micros();
 
-    if (ndRedraw) {
-      xSemaphoreTake(gNdDrawn, portMAX_DELAY);   // ND drawn: encode its TOP half here
-      gCmbNd->encodeFrame(gComp[cur] + (size_t)ND_TOP * AMO_SLOT,
-                          gLineLen[cur] + ND_TOP, AMO_SLOT, 0, ND_ENC_SPLIT);
-      xSemaphoreTake(gNdDone, portMAX_DELAY);
-      ndStale[1 - cur] = 1;                  // the other buffer's ND rows are now old
-      ndStale[cur]     = 0;
+    // ND region: adopt the newest staged map (encoded rows, small) if core 0
+    // finished one; otherwise reuse the previous frame's rows — which PackFlush
+    // will then skip on the wire entirely.
+    static uint8_t ndStale[2] = { 1, 1 };    // buffer's ND rows older than the newest ND?
+    if (xSemaphoreTake(gNdFresh, 0) == pdTRUE) {
+      int si = gNdStageIdx;
+      uint8_t *dst = gComp[cur] + (size_t)ND_TOP * AMO_SLOT;
+      for (int y = 0; y < ND_CANVAS_H; y++)
+        memcpy(dst + (size_t)y * AMO_SLOT, gNdStage[si] + (size_t)y * AMO_SLOT, gNdStageLen[si][y]);
+      memcpy(gLineLen[cur] + ND_TOP, gNdStageLen[si], ND_CANVAS_H * sizeof(uint16_t));
+      ndStale[cur] = 0; ndStale[1 - cur] = 1;
     } else if (ndStale[cur]) {
-      // Reuse: copy the newest encoded ND rows into this buffer once; after that,
-      // back-to-back skips cost nothing at all (both buffers already match).
+      // copy the newest encoded ND rows across once; back-to-back reuse is free
       const uint8_t *src = gComp[1 - cur] + (size_t)ND_TOP * AMO_SLOT;
       uint8_t       *dst = gComp[cur]     + (size_t)ND_TOP * AMO_SLOT;
       for (int y = 0; y < ND_CANVAS_H; y++)
@@ -323,14 +321,14 @@ void combinedTask(void *params) {
       extern volatile unsigned long gProfNd[6];
       extern volatile unsigned long gProfChart[6];
       unsigned long sum = 0; for (int i = 0; i < 7; i++) sum += gProfPfd[i];
-      USBSerial.printf("prof: push=%lu dec=%lu ln=%d/%d ndskip=%d/16 | pfd tc=%lu tapes=%lu att=%lu post=%lu enc=%lu | nd fill=%lu chart=%lu rose=%lu hdg+rings=%lu ovl=%lu corner=%lu enc=%lu | ch fill=%lu poly=%lu med=%lu seg=%lu ring=%lu\n",
-                       gPfdBlitUs, gPushDecUs, gPushLines, RGB_HEIGHT, ndSkips,
+      USBSerial.printf("prof: push=%lu dec=%lu ln=%d/%d ndpoll=%d | pfd tc=%lu tapes=%lu att=%lu post=%lu enc=%lu | nd fill=%lu chart=%lu rose=%lu hdg+rings=%lu ovl=%lu corner=%lu enc=%lu | ch fill=%lu poly=%lu med=%lu seg=%lu ring=%lu\n",
+                       gPfdBlitUs, gPushDecUs, gPushLines, RGB_HEIGHT, gNdSkips,
                        gProfPfd[0], gProfPfd[1] + gProfPfd[2] + gProfPfd[3] + gProfPfd[4],
                        gProfPfd[5], gProfPfd[6], gPfdDrawUs - sum,
                        gProfNd[0], gProfNd[1], gProfNd[2], gProfNd[3], gProfNd[4], gProfNd[5],
                        gNdDrawUs - gNdBlitUs,
                        gProfChart[0], gProfChart[1], gProfChart[2], gProfChart[3], gProfChart[4]);
-      ndSkips = 0;
+      gNdSkips = 0;
     }
     unsigned long now = millis(), dt = now - prevTime; prevTime = now;
     if (dt > 0) gPfdFps = 0.9f * gPfdFps + 0.1f * (1000.0f / dt);
