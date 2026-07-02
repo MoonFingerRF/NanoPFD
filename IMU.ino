@@ -355,14 +355,16 @@ void updateIMU(state *s) {
         }
       case SH2_ROTATION_VECTOR:
         {
-          // Heading = yaw of the BNO's fused 9-axis quaternion (its on-chip Kalman
-          // over accel+gyro+mag). Tune BNO_HEADING_SIGN/OFFSET to the mounting.
+          // Heading = nose-axis azimuth of the BNO's fused 9-axis quaternion (its
+          // on-chip Kalman over accel+gyro+mag) — via headingFromQuat, NOT Euler yaw,
+          // which flipped 180 through rolls. Tune BNO_HEADING_SIGN/OFFSET to the mounting.
           float qr = sensorValue.un.rotationVector.real;
           float qi = sensorValue.un.rotationVector.i;
           float qj = sensorValue.un.rotationVector.j;
           float qk = sensorValue.un.rotationVector.k;
-          float yaw = atan2(2.0f * (qr * qk + qi * qj),
-                            1.0f - 2.0f * (qj * qj + qk * qk)) * 180.0f / PI;
+          static float bnoPrevYaw = 0.0f;
+          float yaw = headingFromQuat(qr, qi, qj, qk, bnoPrevYaw);
+          bnoPrevYaw = yaw;
           float h = BNO_HEADING_SIGN * yaw + gHeadingOffset;
           while (h < 0)        h += 360.0f;
           while (h >= 360.0f)  h -= 360.0f;

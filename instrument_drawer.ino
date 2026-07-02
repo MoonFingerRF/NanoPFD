@@ -979,48 +979,58 @@ static void mapLine(MyCanvas8 *c, int x0, int y0, int x1, int y1, uint8_t col,
   { extern void svgVecLine(MyCanvas8 *, int, int, int, int, uint8_t, bool);
     svgVecLine(c, x0, y0, x1, y1, col, dashed); return; }
 #endif
-  if (!dashed) {
-    // SOLID lines: clip the segment to the radar circle ANALYTICALLY (one quadratic),
-    // then run a plain Bresenham with no per-pixel circle test. Segments that miss
-    // the circle — most of a zoomed-in chart — cost ~20 float ops and zero pixels
-    // (the old loop walked their full off-screen length testing every step). Dashed
-    // lines keep the per-pixel test so the dash phase stays anchored to the segment.
-    float ax = (float)(x0 - cx), ay = (float)(y0 - cy);
-    float dxf = (float)(x1 - x0), dyf = (float)(y1 - y0);
-    float a2 = dxf * dxf + dyf * dyf;
-    if (a2 < 0.5f) {                                  // degenerate: a point
-      if (mapInCirc(x0, y0, cx, cy, r2)) {
+  // Clip EVERY segment to the radar circle ANALYTICALLY (one quadratic), then run a
+  // plain Bresenham with no per-pixel circle test. Segments that miss the circle —
+  // most of a zoomed-in chart — cost ~20 float ops and zero pixels. This is what makes
+  // deep zoom cheap: pixel length scales with 1/range, and before DASHED lines were
+  // clipped too, long dashed features (glidepaths, airspace/state borders) walked
+  // their whole off-circle length per frame — measured 57 ms chart at 10 km vs 16 ms
+  // at 20 km, same LOD dataset.
+  float ax = (float)(x0 - cx), ay = (float)(y0 - cy);
+  float dxf = (float)(x1 - x0), dyf = (float)(y1 - y0);
+  float a2 = dxf * dxf + dyf * dyf;
+  if (a2 < 0.5f) {                                  // degenerate: a point
+    if (mapInCirc(x0, y0, cx, cy, r2)) {
 #if (BOARD_C || BOARD_D) && !defined(SVG_RENDER)
-        if (c->packed4 && c->identity) { c->putNib(x0, y0, col); return; }
+      if (c->packed4 && c->identity) { c->putNib(x0, y0, col); return; }
 #endif
-        c->drawPixel(x0, y0, col);
-      }
-      return;
+      c->drawPixel(x0, y0, col);
     }
-    // Closest-approach form, NOT the textbook discriminant b*b - a2*cc: for very long
-    // segments (a distant flight-plan leg at deep zoom) those two products are huge and
-    // nearly equal, and their float cancellation misplaced clipped chords by many px.
-    // This form subtracts small same-scale numbers (verified < 1 px vs a double
-    // reference over 120k random legs up to 2000 km) at the same ~20-flop cost.
-    float b  = ax * dxf + ay * dyf;
-    float tm = -b / a2;                               // param of closest approach to centre
-    float ex = ax + tm * dxf, ey = ay + tm * dyf;     // closest point rel. centre (small)
-    float d2 = ex * ex + ey * ey;
-    if (d2 >= (float)r2) return;                      // line misses the circle
-    float dt = sqrtf(((float)r2 - d2) / a2);
-    float t0 = tm - dt, t1 = tm + dt;
-    if (t1 < 0.0f || t0 > 1.0f) return;               // segment entirely outside
-    if (t0 < 0.0f) t0 = 0.0f;
-    if (t1 > 1.0f) t1 = 1.0f;
-    int nx1 = x0 + (int)lrintf(t1 * dxf), ny1 = y0 + (int)lrintf(t1 * dyf);
-    x0 += (int)lrintf(t0 * dxf); y0 += (int)lrintf(t0 * dyf);
-    x1 = nx1; y1 = ny1;
+    return;
   }
+  // Closest-approach form, NOT the textbook discriminant b*b - a2*cc: for very long
+  // segments (a distant flight-plan leg at deep zoom) those two products are huge and
+  // nearly equal, and their float cancellation misplaced clipped chords by many px.
+  // This form subtracts small same-scale numbers (verified < 1 px vs a double
+  // reference over 120k random legs up to 2000 km) at the same ~20-flop cost.
+  float b  = ax * dxf + ay * dyf;
+  float tm = -b / a2;                               // param of closest approach to centre
+  float ex = ax + tm * dxf, ey = ay + tm * dyf;     // closest point rel. centre (small)
+  float d2 = ex * ex + ey * ey;
+  if (d2 >= (float)r2) return;                      // line misses the circle
+  float dt = sqrtf(((float)r2 - d2) / a2);
+  float t0 = tm - dt, t1 = tm + dt;
+  if (t1 < 0.0f || t0 > 1.0f) return;               // segment entirely outside
+  if (t0 < 0.0f) t0 = 0.0f;
+  if (t1 > 1.0f) t1 = 1.0f;
+  int nx1 = x0 + (int)lrintf(t1 * dxf), ny1 = y0 + (int)lrintf(t1 * dyf);
+  int nx0 = x0 + (int)lrintf(t0 * dxf), ny0 = y0 + (int)lrintf(t0 * dyf);
+  // Dash phase stays anchored to the ORIGINAL segment start: Bresenham advances its
+  // dominant axis every step, so the step count at the clipped start equals the
+  // Chebyshev distance from the true start — seed n with it and the visible dashes
+  // land on exactly the pixels the old unclipped walk produced.
+  int n = 0;
+  if (dashed) {
+    int adx = nx0 > x0 ? nx0 - x0 : x0 - nx0;
+    int ady = ny0 > y0 ? ny0 - y0 : y0 - ny0;
+    n = adx > ady ? adx : ady;
+  }
+  x0 = nx0; y0 = ny0; x1 = nx1; y1 = ny1;
   int dx = abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
   int dy = -abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
-  int err = dx + dy, n = 0;
+  int err = dx + dy;
   for (;;) {
-    if (!dashed || (!(n & 4) && mapInCirc(x0, y0, cx, cy, r2))) {
+    if (!dashed || !(n & 4)) {
 #if (BOARD_C || BOARD_D) && !defined(SVG_RENDER)
       if (c->packed4 && c->identity) c->putNib(x0, y0, col);   // inline nibble write (skip virtual drawPixel)
       else
@@ -1294,9 +1304,21 @@ static void mapFillGroup(MyCanvas8 *canvas, const ChartFill *fills, int nf,
     }
 }
 
+#if BOARD_D && !defined(SVG_RENDER)
+volatile unsigned long gProfChart[6];   // PROF: fills/polys/medroads/segs/rings/rest us
+#define CH_PROF(slot, t) do { unsigned long _n = micros(); gProfChart[slot] = _n - (t); (t) = _n; } while (0)
+#else
+#define CH_PROF(slot, t) do { (void)(t); } while (0)
+#endif
+
 static void drawChart(MyCanvas8 *canvas, int cx, int cy, int rad,
                       float clat, float clon, float headingDeg,
                       int rangeM, int lod) {
+#if BOARD_D && !defined(SVG_RENDER)
+  unsigned long _ct = micros();
+#else
+  unsigned long _ct = 0;
+#endif
   canvas->setRotationMatrix();          // identity: the projection does the rotation
 #ifdef SVG_RENDER
   { extern void svgSetClip(int, int, int); svgSetClip(cx, cy, rad); }   // map clip circle
@@ -1331,6 +1353,7 @@ static void drawChart(MyCanvas8 *canvas, int cx, int cy, int rad,
   if (lod <= 2)
     mapFillGroup(canvas, LOD_OCEAN[lod], LOD_NOCEAN[lod], m, IDBLUE, false, cx, cy, rad, r2, clat, clon, dLatMax, dLonMax);
   mapFillGroup(canvas, LOD_LAKE[lod],  LOD_NLAKE[lod],  m, IDBLUE, true,  cx, cy, rad, r2, clat, clon, dLatMax, dLonMax);
+  CH_PROF(0, _ct);
 
   // ---- base geography: white coast/borders, state lines, rivers, roads (polylines) -
   const ChartPoly *POLYS = LOD_POLYS[lod];
@@ -1357,22 +1380,90 @@ static void drawChart(MyCanvas8 *canvas, int cx, int cy, int rad,
     }
   }
 
+  CH_PROF(1, _ct);
   // ---- regional medium roads (OSM secondary/tertiary), close-in only (<= "5NM" =
   // the 10 km level, which the range readout rounds to 5 NM) ----
-  if (rangeM <= 10000)
-    for (int i = chartPolyLower(MEDROADS, N_MEDROADS, clat - dLatMax - 0.4f), n = N_MEDROADS;
-         i < n && MEDROADS[i].la0 <= clat + dLatMax; i++) {
-      const ChartPoly &P = MEDROADS[i];
-      if (MAP_CULL_POLY(P)) continue;
-      int px = 0, py = 0; bool have = false;
-      for (int k = 0; k < P.n; k++) {
-        int qx, qy; mapXY(m, P.pts[2 * k], P.pts[2 * k + 1], qx, qy);
-        if (have && mapSegVis(px, py, qx, qy, cx, cy, rad))
-          mapLine(canvas, px, py, qx, qy, IMROAD, cx, cy, r2, false);
-        px = qx; py = qy; have = true;
+  // This is the densest dataset on the chart (19k+ street polylines), and it made the
+  // close zooms the SLOWEST levels (measured 60 ms at 10 km vs a 6 ms chart at 20 km)
+  // until its scan was bounded properly:
+  //  * the scan-start margin is derived from the data (max poly lat-span, computed
+  //    once) instead of a 0.4-deg guess that swept a ~44 km strip of headers;
+  //  * streets are short, so they cull against a TIGHT window (1.05x the range, not
+  //    the shared 1.5x margin sized for long state-line polys);
+  //  * at the 10 km level every other vertex is skipped — street detail is ~1-2 px
+  //    squiggle at that scale, and it halves the projection work of a metro grid.
+  // Two-stage: EXTRACT the in-window streets into a compact PSRAM segment cache
+  // (rebuilt only when the centre leaves the cached cell or the range tier changes —
+  // heading-up rotation NEVER rebuilds, the cache stores lat/lon), then draw the
+  // cache with a tight linear scan each frame. Scanning 19k flash-resident polyline
+  // headers + scattered vertex arrays EVERY frame thrashed the flash cache against
+  // the code + radio stacks. At the 10 km tier every other vertex is dropped at
+  // extract time (streets are 1-2 px squiggles there).
+  if (rangeM <= 10000) {
+    static float   *medSeg = nullptr;             // vertex la,lo pairs, polyline runs (PSRAM)
+    static uint16_t *medCnt = nullptr;             // vertices per cached polyline run
+    static int      medN = 0, medRuns = 0, medRange = -1;
+    static float    medLat0 = 999.0f, medLon0 = 999.0f;
+    static float    medSpan = -1.0f;              // max poly lat-extent (one-time)
+    const int MED_CAP = 60000;                    // segments (960 KB of the free PSRAM)
+    if (!medSeg) {
+      medSeg = (float *)heap_caps_malloc((size_t)MED_CAP * 2 * sizeof(float),
+                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+      medCnt = (uint16_t *)heap_caps_malloc((size_t)(MED_CAP / 2) * sizeof(uint16_t),
+                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
+    if (medSpan < 0) {
+      medSpan = 0.0f;
+      for (int i = 0; i < N_MEDROADS; i++) {
+        float sp = MEDROADS[i].la1 - MEDROADS[i].la0;
+        if (sp > medSpan) medSpan = sp;
       }
     }
+    float moved = fabsf(clat - medLat0) * 111320.0f +
+                  fabsf(clon - medLon0) * 111320.0f * (m.cosLat > 0.1f ? m.cosLat : 0.1f);
+    if (medSeg && medCnt && (rangeM != medRange || moved > rangeM * 0.25f)) {
+      // (re)extract polyline runs: window = 1.35x range so the 0.25x-range recentre
+      // threshold never exposes uncached streets at the rim
+      const float xLat = (rangeM * 1.35f) / 111320.0f;
+      const float xLon = xLat / (m.cosLat > 0.1f ? m.cosLat : 0.1f);
+      const int   kStep = (rangeM > 5000) ? 3 : (rangeM > 2500 ? 2 : 1);
+      int nv = 0, nr = 0;
+      for (int i = chartPolyLower(MEDROADS, N_MEDROADS, clat - xLat - medSpan), n = N_MEDROADS;
+           i < n && MEDROADS[i].la0 <= clat + xLat; i++) {
+        const ChartPoly &P = MEDROADS[i];
+        if (P.la1 < clat - xLat || P.lo1 < clon - xLon || P.lo0 > clon + xLon) continue;
+        if (nr >= MED_CAP / 2 || nv + P.n > MED_CAP) break;
+        int c = 0;
+        for (int k = 0; k < P.n; k += kStep) {
+          medSeg[(size_t)(nv + c) * 2]     = P.pts[2 * k];
+          medSeg[(size_t)(nv + c) * 2 + 1] = P.pts[2 * k + 1];
+          c++;
+        }
+        if (kStep > 1 && ((P.n - 1) % kStep)) {                 // land on the true endpoint
+          medSeg[(size_t)(nv + c) * 2]     = P.pts[2 * (P.n - 1)];
+          medSeg[(size_t)(nv + c) * 2 + 1] = P.pts[2 * (P.n - 1) + 1];
+          c++;
+        }
+        if (c >= 2) { medCnt[nr++] = (uint16_t)c; nv += c; }
+      }
+      medN = nv; medRuns = nr; medRange = rangeM; medLat0 = clat; medLon0 = clon;
+    }
+    if (medSeg && medCnt) {
+      const float *e = medSeg;               // one projection per vertex, linear PSRAM scan
+      for (int r = 0; r < medRuns; r++) {
+        int c = medCnt[r];
+        int px = 0, py = 0;
+        for (int k = 0; k < c; k++, e += 2) {
+          int qx, qy; mapXY(m, e[0], e[1], qx, qy);
+          if (k && mapSegVis(px, py, qx, qy, cx, cy, rad))
+            mapLine(canvas, px, py, qx, qy, IMROAD, cx, cy, r2, false);
+          px = qx; py = qy;
+        }
+      }
+    }
+  }
 
+  CH_PROF(2, _ct);
   // ---- rivers (light blue), coast (tan), glide paths (dashed green) ---------
   const ChartSeg *SEGS = LOD_SEGS[lod];
   for (int i = chartSegLower(SEGS, LOD_NSEGS[lod], clat - dLatMax - 0.3f), n = LOD_NSEGS[lod];
@@ -1391,6 +1482,7 @@ static void drawChart(MyCanvas8 *canvas, int cx, int cy, int rad,
     mapLine(canvas, sx, sy, ex, ey, scol, cx, cy, r2, sdash);
   }
 
+  CH_PROF(3, _ct);
   // ---- distance circles around airports (bright, color by size/status) + restricted
   // NOT culled by the center bbox: a ring whose center is off the panel still draws
   // if its circle reaches into the radar view (center distance <= rad + ringRadius).
@@ -1429,6 +1521,7 @@ static void drawChart(MyCanvas8 *canvas, int cx, int cy, int rad,
   }
   CHART_GRID_END
 
+  CH_PROF(4, _ct);
   // ---- runways (short white lines at the true heading) ----------------------
   const ChartRwy *RWYS = LOD_RWYS[lod];
   CHART_GRID_BEGIN(lod, 0)

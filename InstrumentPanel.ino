@@ -82,6 +82,30 @@ volatile bool  gPendingReboot = false;   // "Exit to flight mode" web button -> 
 // SRAM for the AP + BLE + WiFi RID coexistence. Must be at global scope.
 SET_LOOP_TASK_STACK_SIZE(4608);
 
+// Heading from a fused (mag-referenced) quaternion — as the azimuth of the aircraft
+// NOSE axis projected onto the world horizontal plane, NOT the quaternion's Euler yaw.
+// Euler yaw flips by 180 whenever the sensor pitches through vertical, and a ROLL does
+// exactly that when the nose lies along the sensor's Y axis (the default mounting):
+// rolling wings-over at constant heading spun the compass 180. The projection is
+// continuous through full rolls about the nose, and is EXACTLY Euler yaw whenever the
+// sensor is level — so existing heading-offset calibrations are unaffected. The nose
+// axis follows the same mounting knob the attitude uses (gOriSwap: Y default, X when
+// swapped). Near nose-vertical the azimuth is genuinely undefined (every heading is
+// "up"): hold the caller's previous value instead of emitting atan2 noise.
+// Returns degrees (Euler-yaw-compatible); callers apply their sensor's SIGN + offset.
+float headingFromQuat(float q0, float q1, float q2, float q3, float prevDeg) {
+  float fx, fy;                                  // world-horizontal nose components
+  if (gOriSwap) {                                // nose = sensor X (1st column of R)
+    fx = q0 * q0 + q1 * q1 - q2 * q2 - q3 * q3;
+    fy = 2.0f * (q1 * q2 + q0 * q3);
+  } else {                                       // nose = sensor Y (2nd column of R)
+    fy =  q0 * q0 - q1 * q1 + q2 * q2 - q3 * q3;
+    fx = -2.0f * (q1 * q2 - q0 * q3);
+  }
+  if (fx * fx + fy * fy < 1e-4f) return prevDeg; // nose ~vertical: hold heading
+  return atan2f(fy, fx) * 180.0f / (float)M_PI;
+}
+
 // Pure mounting-trim rotation (no capture): roll in the ux-uz plane, then pitch in the
 // uy-uz plane. Shared by the attitude paths (via mountTrim) and the raw-accel slip-ball
 // paths, so the ball and the horizon always live in the same trimmed frame.

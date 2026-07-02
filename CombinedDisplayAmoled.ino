@@ -21,6 +21,7 @@
 #include "MyCanvas8.h"
 #include "State.h"
 #include "layout.h"
+#include "map_zoom.h"
 #include "libs/packgfx/PackRLE.h"
 #include "libs/rm690b0/RM690B0.h"
 #include "libs/sy6970/SY6970.h"

@@ -144,8 +144,12 @@ bool icmUpdate(state *s) {
     s->gy = gOriFlipV ?  vert  : -vert;
     s->gz = gOriFlipP ? -pitch :  pitch;
 
-    // heading: yaw of the magnetometer-referenced quaternion (absolute)
-    float yaw = atan2(2 * (q0 * q3 + q1 * q2), 1 - 2 * (q2 * q2 + q3 * q3)) * 180.0f / PI;
+    // heading: nose-axis azimuth of the magnetometer-referenced quaternion — NOT Euler
+    // yaw, which flipped 180 whenever a roll carried the sensor's pitch past vertical
+    // (see headingFromQuat). Identical to the old value in level flight.
+    static float icmPrevYaw = 0.0f;
+    float yaw = headingFromQuat(q0, q1, q2, q3, icmPrevYaw);
+    icmPrevYaw = yaw;
     float h = ICM_HEADING_SIGN * yaw + gHeadingOffset;
     while (h < 0)       h += 360.0f;
     while (h >= 360.0f) h -= 360.0f;

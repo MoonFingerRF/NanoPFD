@@ -28,8 +28,8 @@ logging), the Wi-Fi AP + web portal, and **both** Remote ID receivers (BLE and W
 - **Wi-Fi RID** listens on the AP's channel (**6**, where Remote ID Wi-Fi beacons almost always
   are) since it can't channel-hop without dropping your phone. **BLE RID** scans at low duty so
   the AP keeps the radio responsive. Both plot drones as orange dots on the compass.
-- The **WiFi** tab has a **Reboot** button (re-reads flash / recovers); both RID toggles also
-  flip live.
+- The **WiFi** tab has a **Reboot** button (re-reads flash / recovers); the RID toggles are
+  applied at the next boot.
 
 ---
 
@@ -148,7 +148,7 @@ The flight logger — see [Flight log](#flight-log).
 
 ### WiFi
 - **Remote ID receiver** — enable/disable **Bluetooth LE** and **WiFi** drone detection (see
-  [Remote ID](#remote-id)). *Toggles apply live; both default on at every boot.*
+  [Remote ID](#remote-id)). *Saved to flash and applied at the next boot.*
 - **AP password** — 8–63 chars for WPA2; shorter runs the AP open. *Applies after a reboot.*
 
 ---
@@ -183,7 +183,7 @@ Both run continuously alongside the AP and the display:
 - **WiFi RID** rides the AP's radio on its channel (**6**, where Remote ID WiFi beacons almost
   always are — it can't channel-hop without dropping your phone). So it catches drones on channel 6.
 
-Both toggles flip live and default on at every boot.
+Both toggles are saved to flash and applied at the next boot.
 
 ---
 
@@ -200,6 +200,11 @@ On the **Log** tab:
 - **History plots** — four stacked plots (GPS speed, airspeed, altitude, g), each on its own
   auto-scaled axis and sharing one time window. **Drag to pan**, **pinch** or **scroll** to zoom,
   or use **− / + / fit**. The x-axis reads actual UTC clock time once GPS time is acquired.
+- **Live** — while the tab is open the plots update **once a second**, fetching only the
+  samples recorded since the last poll. The sync cursor is the device's own sample counter
+  (never your phone's clock, so time-zone/clock skew can't corrupt the stream), and a device
+  reboot or log reset is detected automatically and reloads the view. When the view is at
+  **fit** it follows the live tail; a panned/zoomed view stays put.
 - **DOWNLOAD CSV** — the full 10 Hz log as `flightlog.csv` (`t_s,utc,gps_kt,asi_mph,alt_ft,g`).
 - **RESET LOG** — clears the buffer and peaks.
 

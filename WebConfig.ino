@@ -314,11 +314,33 @@ function z2(x){return(x<10?'0':'')+x}
 function fmtClock(e){var d=new Date(e*1000);return z2(d.getUTCHours())+':'+z2(d.getUTCMinutes())+':'+z2(d.getUTCSeconds())}
 function useUTC(){return LOG&&LOG.tsrc==2&&LOG.tend>0}            // GPS time acquired?
 function epAt(k){return LOG.tend-LOG.secs*(LOG.n-1-k)/(LOG.n>1?LOG.n-1:1)}  // UTC sec at point k
+function logHUD(){$('mxgs').textContent=LOG.maxgs.toFixed(0)+' kt';$('mxasi').textContent=LOG.maxasi.toFixed(0)+' mph';
+$('mxalt').textContent=LOG.maxalt+' ft';$('mxg').textContent=LOG.maxg.toFixed(2)+' g';
+$('logdur').textContent='last '+fmtT(LOG.secs)+(useUTC()?' · '+fmtClock(LOG.tend)+'Z':' · no GPS time')+' · live'}
 function loadLog(){fetch('/flog').then(function(r){return r.json()}).then(function(d){LOG=d;
-$('mxgs').textContent=d.maxgs.toFixed(0)+' kt';$('mxasi').textContent=d.maxasi.toFixed(0)+' mph';
-$('mxalt').textContent=d.maxalt+' ft';$('mxg').textContent=d.maxg.toFixed(2)+' g';
-$('logdur').textContent='last '+fmtT(d.secs)+(useUTC()?' · ended '+fmtClock(d.tend)+'Z':' · no GPS time');
-v0=0;v1=d.n;drawPlot()})}
+logHUD();v0=0;v1=d.n;drawPlot();logPollStart()})}
+// Live updates: poll once a second for ONLY the samples after the head counter we
+// already hold. The cursor is the DEVICE's monotonic sample counter, never a clock —
+// a phone whose time disagrees with the device (or GPS) can't request a wrong window,
+// and a head that went backwards (device reboot / log reset) triggers a full reload.
+var logTimer=null;
+function logPollStart(){if(!logTimer)logTimer=setInterval(logPoll,1000)}
+function logPoll(){
+if($('log').classList.contains('hide')||!LOG)return;       // only while the Log tab shows
+fetch('/flog?since='+LOG.head).then(function(r){return r.json()}).then(function(d){
+if(d.resync||d.head<LOG.head)return loadLog();
+var k=d.n||0;
+if(k>0){var atFit=(v0<=0&&v1>=LOG.n-0.5);
+LOG.gs=LOG.gs.concat(d.gs);LOG.asi=LOG.asi.concat(d.asi);LOG.alt=LOG.alt.concat(d.alt);LOG.g=LOG.g.concat(d.g);
+LOG.n+=k;
+var drop=LOG.n-18000;                                       // cap at the device's 30-min ring
+if(drop>0){LOG.gs.splice(0,drop);LOG.asi.splice(0,drop);LOG.alt.splice(0,drop);LOG.g.splice(0,drop);
+LOG.n-=drop;v0-=drop;v1-=drop;if(v0<0)v0=0;if(v1<1)v1=1}
+if(atFit){v0=0;v1=LOG.n}
+drawPlot()}
+LOG.head=d.head;LOG.tend=d.tend;LOG.tsrc=d.tsrc;LOG.secs=LOG.n/10;
+LOG.maxgs=d.maxgs;LOG.maxasi=d.maxasi;LOG.maxalt=d.maxalt;LOG.maxg=d.maxg;
+logHUD()}).catch(function(){})}
 var COL=['#22d3ee','#37d067','#5aa9e6','#fd6800'];
 function clampV(){if(v1<=v0)v1=v0+1;if(v0<0){v1-=v0;v0=0}if(v1>LOG.n){v0-=(v1-LOG.n);v1=LOG.n;if(v0<0)v0=0}}
 function drawOne(cv,a,col,dc){var w=cv.clientWidth,h=cv.clientHeight;cv.width=w;cv.height=h;
@@ -565,11 +587,11 @@ extern uint8_t  flightLogTimeSrc();        // 0=none 1=system(relative) 2=GPS UT
 // built four arrays + a combined String — that OOM'd at low free memory and boot-looped).
 // head = the ring snapshot taken once per request (see flightLogGetAt): without it the
 // 10 Hz writer shifts the base mid-stream and rows mix old/new samples.
-static void flogStreamArray(const char *key, uint32_t head, uint32_t cnt, int step, int which) {
+static void flogStreamArray(const char *key, uint32_t head, uint32_t j0, uint32_t cnt, int step, int which) {
   String chunk; chunk.reserve(1700);
   chunk = "\""; chunk += key; chunk += "\":[";
   bool first = true;
-  for (uint32_t b = 0; b < cnt; b += step) {
+  for (uint32_t b = j0; b < cnt; b += step) {
     float m = (which == 2) ? -1e9f : 0.0f;                  // altitude can be negative
     uint32_t end = b + step; if (end > cnt) end = cnt;
     for (uint32_t k = b; k < end; k++) {
@@ -588,24 +610,37 @@ static void flogStreamArray(const char *key, uint32_t head, uint32_t cnt, int st
   cfgServer.sendContent(chunk);
 }
 
+// Live-updating log protocol. The CURSOR is the device's own monotonic sample counter
+// (the ring head) — the client echoes the head it has via ?since= and gets only the
+// samples after it. No wall-clock is involved in the protocol on either side, so a
+// phone whose clock disagrees with the device (or with GPS time) can never request
+// the wrong window; UTC labels still come from the device's tend back-count alone.
+// A head that went BACKWARDS (device rebooted / log reset) answers {"resync":1} and
+// the client reloads from scratch.
 static void cfgHandleFlog() {
   uint32_t hsnap = flightLogHead();          // ring snapshot: one consistent view per request
   uint32_t cnt = hsnap < (uint32_t)FLOG_CAP ? hsnap : (uint32_t)FLOG_CAP;
-  const int target = 720;
-  int step = (cnt > (uint32_t)target) ? (int)((cnt + target - 1) / target) : 1;
-  int outN = step ? (int)((cnt + step - 1) / step) : 0;     // ceil(cnt/step) = bucket count
+  uint32_t j0 = 0;                           // first sample index (0 = oldest retained)
+  if (cfgServer.hasArg("since")) {
+    uint32_t since = (uint32_t)cfgServer.arg("since").toInt();
+    if (since > hsnap || hsnap - since > cnt) {   // rebooted/reset, or the ring lapped
+      cfgServer.send(200, "application/json", "{\"resync\":1,\"head\":" + String(hsnap) + "}");
+      return;                                     // the client reloads from scratch
+    }
+    j0 = cnt - (hsnap - since);                   // tail after the client's cursor
+  }
   cfgServer.setContentLength(CONTENT_LENGTH_UNKNOWN);        // chunked
   cfgServer.send(200, "application/json", "");
-  String head = "{\"hz\":10,\"count\":" + String(cnt) + ",\"secs\":" + String(cnt / 10) +
+  String head = "{\"hz\":10,\"head\":" + String(hsnap) + ",\"secs\":" + String(cnt / 10) +
                 ",\"tend\":" + String(flightLogLastEpochSec()) + ",\"tsrc\":" + String((int)flightLogTimeSrc()) + ",";
   head += "\"maxgs\":" + String(gFlogMaxGs, 1) + ",\"maxasi\":" + String(gFlogMaxAsi, 1) +
           ",\"maxalt\":" + String((int)gFlogMaxAlt) + ",\"maxg\":" + String(gFlogMaxG, 2) + ",";
-  head += "\"n\":" + String(outN) + ",";
+  head += "\"n\":" + String(cnt - j0) + ",";
   cfgServer.sendContent(head);
-  flogStreamArray("gs",  hsnap, cnt, step, 0); cfgServer.sendContent(",");
-  flogStreamArray("asi", hsnap, cnt, step, 1); cfgServer.sendContent(",");
-  flogStreamArray("alt", hsnap, cnt, step, 2); cfgServer.sendContent(",");
-  flogStreamArray("g",   hsnap, cnt, step, 3);
+  flogStreamArray("gs",  hsnap, j0, cnt, 1, 0); cfgServer.sendContent(",");
+  flogStreamArray("asi", hsnap, j0, cnt, 1, 1); cfgServer.sendContent(",");
+  flogStreamArray("alt", hsnap, j0, cnt, 1, 2); cfgServer.sendContent(",");
+  flogStreamArray("g",   hsnap, j0, cnt, 1, 3);
   cfgServer.sendContent("}");
   cfgServer.sendContent("");                                // terminate the chunked response
 }
