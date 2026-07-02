@@ -204,102 +204,102 @@
 <line x1="103.5" y1="160.5" x2="111.5" y2="152.5" stroke="#ADAAAD"/>
 <circle cx="195.5" cy="256.5" r="2.5" fill="#FFFFFF" shape-rendering="crispEdges"/>
 <rect x="30" y="371" width="4" height="4" fill="#FFFF00"/>
-<line x1="10.6097" y1="247.901" x2="-6.77701" y2="243.242" stroke="#FFFFFF"/>
+<line x1="10.5" y1="247.5" x2="-6.5" y2="243.5" stroke="#FFFFFF"/>
+<line x1="7.5" y1="224.5" x2="-0.5" y2="221.5" stroke="#FFFFFF"/>
+<line x1="24.5" y1="208.5" x2="8.5" y2="201.5" stroke="#FFFFFF"/>
+<line x1="25.5" y1="185.5" x2="18.5" y2="181.5" stroke="#FFFFFF"/>
+<line x1="45.5" y1="172.5" x2="30.5" y2="162.5" stroke="#FFFFFF"/>
+<line x1="50.5" y1="150.5" x2="44.5" y2="144.5" stroke="#FFFFFF"/>
+<line x1="72.5" y1="141.5" x2="59.5" y2="128.5" stroke="#FFFFFF"/>
+<line x1="81.5" y1="119.5" x2="75.5" y2="113.5" stroke="#FFFFFF"/>
+<line x1="103.5" y1="114.5" x2="93.5" y2="99.5" stroke="#FFFFFF"/>
+<line x1="116.5" y1="94.5" x2="112.5" y2="87.5" stroke="#FFFFFF"/>
+<line x1="139.5" y1="93.5" x2="132.5" y2="77.5" stroke="#FFFFFF"/>
+<line x1="155.5" y1="76.5" x2="152.5" y2="68.5" stroke="#FFFFFF"/>
+<line x1="178.5" y1="79.5" x2="174.5" y2="62.5" stroke="#FFFFFF"/>
+<line x1="197.5" y1="65.5" x2="196.5" y2="57.5" stroke="#FFFFFF"/>
+<line x1="219.5" y1="72.5" x2="218.5" y2="54.5" stroke="#FFFFFF"/>
+<line x1="240.5" y1="61.5" x2="240.5" y2="53.5" stroke="#FFFFFF"/>
+<line x1="261.5" y1="72.5" x2="262.5" y2="54.5" stroke="#FFFFFF"/>
+<line x1="283.5" y1="65.5" x2="284.5" y2="57.5" stroke="#FFFFFF"/>
+<line x1="302.5" y1="79.5" x2="306.5" y2="62.5" stroke="#FFFFFF"/>
+<line x1="325.5" y1="76.5" x2="328.5" y2="68.5" stroke="#FFFFFF"/>
+<line x1="341.5" y1="93.5" x2="348.5" y2="77.5" stroke="#FFFFFF"/>
+<line x1="364.5" y1="94.5" x2="368.5" y2="87.5" stroke="#FFFFFF"/>
+<line x1="377.5" y1="114.5" x2="387.5" y2="99.5" stroke="#FFFFFF"/>
+<line x1="399.5" y1="119.5" x2="405.5" y2="113.5" stroke="#FFFFFF"/>
+<line x1="408.5" y1="141.5" x2="421.5" y2="128.5" stroke="#FFFFFF"/>
+<line x1="430.5" y1="150.5" x2="436.5" y2="144.5" stroke="#FFFFFF"/>
+<line x1="435.5" y1="172.5" x2="450.5" y2="162.5" stroke="#FFFFFF"/>
+<line x1="455.5" y1="185.5" x2="462.5" y2="181.5" stroke="#FFFFFF"/>
+<line x1="456.5" y1="208.5" x2="472.5" y2="201.5" stroke="#FFFFFF"/>
+<line x1="473.5" y1="224.5" x2="481.5" y2="221.5" stroke="#FFFFFF"/>
+<line x1="470.5" y1="247.5" x2="487.5" y2="243.5" stroke="#FFFFFF"/>
+<line x1="484.5" y1="266.5" x2="492.5" y2="265.5" stroke="#FFFFFF"/>
+<line x1="477.5" y1="288.5" x2="495.5" y2="287.5" stroke="#FFFFFF"/>
+<line x1="488.5" y1="309.5" x2="496.5" y2="309.5" stroke="#FFFFFF"/>
+<line x1="477.5" y1="330.5" x2="495.5" y2="331.5" stroke="#FFFFFF"/>
+<line x1="484.5" y1="352.5" x2="492.5" y2="353.5" stroke="#FFFFFF"/>
+<line x1="470.5" y1="371.5" x2="487.5" y2="375.5" stroke="#FFFFFF"/>
+<line x1="473.5" y1="394.5" x2="481.5" y2="397.5" stroke="#FFFFFF"/>
+<line x1="456.5" y1="410.5" x2="472.5" y2="417.5" stroke="#FFFFFF"/>
+<line x1="455.5" y1="433.5" x2="462.5" y2="437.5" stroke="#FFFFFF"/>
+<line x1="435.5" y1="446.5" x2="450.5" y2="456.5" stroke="#FFFFFF"/>
+<line x1="430.5" y1="468.5" x2="436.5" y2="474.5" stroke="#FFFFFF"/>
+<line x1="408.5" y1="477.5" x2="421.5" y2="490.5" stroke="#FFFFFF"/>
+<line x1="399.5" y1="499.5" x2="405.5" y2="505.5" stroke="#FFFFFF"/>
+<line x1="377.5" y1="504.5" x2="387.5" y2="519.5" stroke="#FFFFFF"/>
+<line x1="364.5" y1="524.5" x2="368.5" y2="531.5" stroke="#FFFFFF"/>
+<line x1="341.5" y1="525.5" x2="348.5" y2="541.5" stroke="#FFFFFF"/>
+<line x1="325.5" y1="542.5" x2="328.5" y2="550.5" stroke="#FFFFFF"/>
+<line x1="302.5" y1="539.5" x2="306.5" y2="556.5" stroke="#FFFFFF"/>
+<line x1="283.5" y1="553.5" x2="284.5" y2="561.5" stroke="#FFFFFF"/>
+<line x1="261.5" y1="546.5" x2="262.5" y2="564.5" stroke="#FFFFFF"/>
+<line x1="240.5" y1="557.5" x2="240.5" y2="565.5" stroke="#FFFFFF"/>
+<line x1="219.5" y1="546.5" x2="218.5" y2="564.5" stroke="#FFFFFF"/>
+<line x1="197.5" y1="553.5" x2="196.5" y2="561.5" stroke="#FFFFFF"/>
+<line x1="178.5" y1="539.5" x2="174.5" y2="556.5" stroke="#FFFFFF"/>
+<line x1="155.5" y1="542.5" x2="152.5" y2="550.5" stroke="#FFFFFF"/>
+<line x1="139.5" y1="525.5" x2="132.5" y2="541.5" stroke="#FFFFFF"/>
+<line x1="116.5" y1="524.5" x2="112.5" y2="531.5" stroke="#FFFFFF"/>
+<line x1="103.5" y1="504.5" x2="93.5" y2="519.5" stroke="#FFFFFF"/>
+<line x1="81.5" y1="499.5" x2="75.5" y2="505.5" stroke="#FFFFFF"/>
+<line x1="72.5" y1="477.5" x2="59.5" y2="490.5" stroke="#FFFFFF"/>
+<line x1="50.5" y1="468.5" x2="44.5" y2="474.5" stroke="#FFFFFF"/>
+<line x1="45.5" y1="446.5" x2="30.5" y2="456.5" stroke="#FFFFFF"/>
+<line x1="25.5" y1="433.5" x2="18.5" y2="437.5" stroke="#FFFFFF"/>
+<line x1="24.5" y1="410.5" x2="8.5" y2="417.5" stroke="#FFFFFF"/>
+<line x1="7.5" y1="394.5" x2="-0.5" y2="397.5" stroke="#FFFFFF"/>
+<line x1="10.5" y1="371.5" x2="-6.5" y2="375.5" stroke="#FFFFFF"/>
+<line x1="-3.5" y1="352.5" x2="-11.5" y2="353.5" stroke="#FFFFFF"/>
+<line x1="3.5" y1="330.5" x2="-14.5" y2="331.5" stroke="#FFFFFF"/>
+<line x1="-7.5" y1="309.5" x2="-15.5" y2="309.5" stroke="#FFFFFF"/>
+<line x1="3.5" y1="288.5" x2="-14.5" y2="287.5" stroke="#FFFFFF"/>
+<line x1="-3.5" y1="266.5" x2="-11.5" y2="265.5" stroke="#FFFFFF"/>
 <text x="27.5471" y="263.461" font-family="monospace" font-size="18" fill="#FFFFFF" transform="rotate(-75 27.5471 263.461)">0</text>
 <text x="30.6529" y="251.87" font-family="monospace" font-size="18" fill="#FFFFFF" transform="rotate(-75 30.6529 251.87)">0</text>
-<line x1="7.45623" y1="224.679" x2="-0.0613098" y2="221.943" stroke="#FFFFFF"/>
-<line x1="24.7987" y1="208.917" x2="8.4852" y2="201.31" stroke="#FFFFFF"/>
-<line x1="25.7257" y1="185.5" x2="18.7975" y2="181.5" stroke="#FFFFFF"/>
-<line x1="45.5418" y1="172.989" x2="30.7971" y2="162.664" stroke="#FFFFFF"/>
-<line x1="50.521" y1="150.089" x2="44.3926" y2="144.946" stroke="#FFFFFF"/>
-<line x1="72.2086" y1="141.209" x2="59.4807" y2="128.481" stroke="#FFFFFF"/>
 <text x="78.7797" y="163.336" font-family="monospace" font-size="18" fill="#FFFFFF" transform="rotate(-45 78.7797 163.336)">0</text>
 <text x="87.2649" y="154.851" font-family="monospace" font-size="18" fill="#FFFFFF" transform="rotate(-45 87.2649 154.851)">3</text>
-<line x1="81.0887" y1="119.521" x2="75.9464" y2="113.393" stroke="#FFFFFF"/>
-<line x1="103.989" y1="114.542" x2="93.6644" y2="99.7971" stroke="#FFFFFF"/>
-<line x1="116.5" y1="94.7257" x2="112.5" y2="87.7975" stroke="#FFFFFF"/>
-<line x1="139.917" y1="93.7988" x2="132.31" y2="77.4852" stroke="#FFFFFF"/>
-<line x1="155.679" y1="76.4562" x2="152.943" y2="68.9387" stroke="#FFFFFF"/>
-<line x1="178.901" y1="79.6097" x2="174.242" y2="62.223" stroke="#FFFFFF"/>
 <text x="173.211" y="102.241" font-family="monospace" font-size="18" fill="#FFFFFF" transform="rotate(-15 173.211 102.241)">0</text>
 <text x="184.802" y="99.1353" font-family="monospace" font-size="18" fill="#FFFFFF" transform="rotate(-15 184.802 99.1353)">6</text>
-<line x1="197.435" y1="65.2677" x2="196.046" y2="57.3892" stroke="#FFFFFF"/>
-<line x1="219.757" y1="72.4057" x2="218.188" y2="54.4742" stroke="#FFFFFF"/>
-<line x1="240.5" y1="61.5" x2="240.5" y2="53.5" stroke="#FFFFFF"/>
-<line x1="261.243" y1="72.4057" x2="262.812" y2="54.4742" stroke="#FFFFFF"/>
-<line x1="283.565" y1="65.2677" x2="284.954" y2="57.3892" stroke="#FFFFFF"/>
-<line x1="302.099" y1="79.6097" x2="306.758" y2="62.223" stroke="#FFFFFF"/>
 <text x="285.539" y="96.5471" font-family="monospace" font-size="18" fill="#FFFFFF" transform="rotate(15 285.539 96.5471)">0</text>
 <text x="297.13" y="99.6529" font-family="monospace" font-size="18" fill="#FFFFFF" transform="rotate(15 297.13 99.6529)">9</text>
-<line x1="325.321" y1="76.4562" x2="328.057" y2="68.9387" stroke="#FFFFFF"/>
-<line x1="341.083" y1="93.7988" x2="348.69" y2="77.4852" stroke="#FFFFFF"/>
-<line x1="364.5" y1="94.7257" x2="368.5" y2="87.7975" stroke="#FFFFFF"/>
-<line x1="377.011" y1="114.542" x2="387.336" y2="99.7971" stroke="#FFFFFF"/>
-<line x1="399.911" y1="119.521" x2="405.054" y2="113.393" stroke="#FFFFFF"/>
-<line x1="408.791" y1="141.209" x2="421.519" y2="128.481" stroke="#FFFFFF"/>
 <text x="385.664" y="147.78" font-family="monospace" font-size="18" fill="#FFFFFF" transform="rotate(45 385.664 147.78)">1</text>
 <text x="394.149" y="156.265" font-family="monospace" font-size="18" fill="#FFFFFF" transform="rotate(45 394.149 156.265)">2</text>
-<line x1="430.479" y1="150.089" x2="436.607" y2="144.946" stroke="#FFFFFF"/>
-<line x1="435.458" y1="172.989" x2="450.203" y2="162.664" stroke="#FFFFFF"/>
-<line x1="455.274" y1="185.5" x2="462.203" y2="181.5" stroke="#FFFFFF"/>
-<line x1="456.201" y1="208.917" x2="472.515" y2="201.31" stroke="#FFFFFF"/>
-<line x1="473.544" y1="224.679" x2="481.061" y2="221.943" stroke="#FFFFFF"/>
-<line x1="470.39" y1="247.901" x2="487.777" y2="243.242" stroke="#FFFFFF"/>
 <text x="446.759" y="242.211" font-family="monospace" font-size="18" fill="#FFFFFF" transform="rotate(75 446.759 242.211)">1</text>
 <text x="449.865" y="253.802" font-family="monospace" font-size="18" fill="#FFFFFF" transform="rotate(75 449.865 253.802)">5</text>
-<line x1="484.732" y1="266.435" x2="492.611" y2="265.046" stroke="#FFFFFF"/>
-<line x1="477.594" y1="288.757" x2="495.526" y2="287.188" stroke="#FFFFFF"/>
-<line x1="488.5" y1="309.5" x2="496.5" y2="309.5" stroke="#FFFFFF"/>
-<line x1="477.594" y1="330.243" x2="495.526" y2="331.812" stroke="#FFFFFF"/>
-<line x1="484.732" y1="352.565" x2="492.611" y2="353.954" stroke="#FFFFFF"/>
-<line x1="470.39" y1="371.099" x2="487.777" y2="375.758" stroke="#FFFFFF"/>
 <text x="452.453" y="354.539" font-family="monospace" font-size="18" fill="#FFFFFF" transform="rotate(105 452.453 354.539)">1</text>
 <text x="449.347" y="366.13" font-family="monospace" font-size="18" fill="#FFFFFF" transform="rotate(105 449.347 366.13)">8</text>
-<line x1="473.544" y1="394.321" x2="481.061" y2="397.057" stroke="#FFFFFF"/>
-<line x1="456.201" y1="410.083" x2="472.515" y2="417.69" stroke="#FFFFFF"/>
-<line x1="455.274" y1="433.5" x2="462.203" y2="437.5" stroke="#FFFFFF"/>
-<line x1="435.458" y1="446.011" x2="450.203" y2="456.336" stroke="#FFFFFF"/>
-<line x1="430.479" y1="468.911" x2="436.607" y2="474.054" stroke="#FFFFFF"/>
-<line x1="408.791" y1="477.791" x2="421.519" y2="490.519" stroke="#FFFFFF"/>
 <text x="401.22" y="454.664" font-family="monospace" font-size="18" fill="#FFFFFF" transform="rotate(135 401.22 454.664)">2</text>
 <text x="392.735" y="463.149" font-family="monospace" font-size="18" fill="#FFFFFF" transform="rotate(135 392.735 463.149)">1</text>
-<line x1="399.911" y1="499.479" x2="405.054" y2="505.607" stroke="#FFFFFF"/>
-<line x1="377.011" y1="504.458" x2="387.336" y2="519.203" stroke="#FFFFFF"/>
-<line x1="364.5" y1="524.274" x2="368.5" y2="531.203" stroke="#FFFFFF"/>
-<line x1="341.083" y1="525.201" x2="348.69" y2="541.515" stroke="#FFFFFF"/>
-<line x1="325.321" y1="542.544" x2="328.057" y2="550.061" stroke="#FFFFFF"/>
-<line x1="302.099" y1="539.39" x2="306.758" y2="556.777" stroke="#FFFFFF"/>
 <text x="306.789" y="515.759" font-family="monospace" font-size="18" fill="#FFFFFF" transform="rotate(165 306.789 515.759)">2</text>
 <text x="295.198" y="518.865" font-family="monospace" font-size="18" fill="#FFFFFF" transform="rotate(165 295.198 518.865)">4</text>
-<line x1="283.565" y1="553.732" x2="284.954" y2="561.611" stroke="#FFFFFF"/>
-<line x1="261.243" y1="546.594" x2="262.812" y2="564.526" stroke="#FFFFFF"/>
-<line x1="240.5" y1="557.5" x2="240.5" y2="565.5" stroke="#FFFFFF"/>
-<line x1="219.757" y1="546.594" x2="218.188" y2="564.526" stroke="#FFFFFF"/>
-<line x1="197.435" y1="553.732" x2="196.046" y2="561.611" stroke="#FFFFFF"/>
-<line x1="178.901" y1="539.39" x2="174.242" y2="556.777" stroke="#FFFFFF"/>
 <text x="194.461" y="521.453" font-family="monospace" font-size="18" fill="#FFFFFF" transform="rotate(-165 194.461 521.453)">2</text>
 <text x="182.87" y="518.347" font-family="monospace" font-size="18" fill="#FFFFFF" transform="rotate(-165 182.87 518.347)">7</text>
-<line x1="155.679" y1="542.544" x2="152.943" y2="550.061" stroke="#FFFFFF"/>
-<line x1="139.917" y1="525.201" x2="132.31" y2="541.515" stroke="#FFFFFF"/>
-<line x1="116.5" y1="524.274" x2="112.5" y2="531.203" stroke="#FFFFFF"/>
-<line x1="103.989" y1="504.458" x2="93.6644" y2="519.203" stroke="#FFFFFF"/>
-<line x1="81.0887" y1="499.479" x2="75.9464" y2="505.607" stroke="#FFFFFF"/>
-<line x1="72.2086" y1="477.791" x2="59.4807" y2="490.519" stroke="#FFFFFF"/>
 <text x="94.336" y="470.22" font-family="monospace" font-size="18" fill="#FFFFFF" transform="rotate(-135 94.336 470.22)">3</text>
 <text x="85.8507" y="461.735" font-family="monospace" font-size="18" fill="#FFFFFF" transform="rotate(-135 85.8507 461.735)">0</text>
-<line x1="50.521" y1="468.911" x2="44.3926" y2="474.054" stroke="#FFFFFF"/>
-<line x1="45.5418" y1="446.011" x2="30.7971" y2="456.336" stroke="#FFFFFF"/>
-<line x1="25.7257" y1="433.5" x2="18.7975" y2="437.5" stroke="#FFFFFF"/>
-<line x1="24.7987" y1="410.083" x2="8.4852" y2="417.69" stroke="#FFFFFF"/>
-<line x1="7.45622" y1="394.321" x2="-0.0613251" y2="397.057" stroke="#FFFFFF"/>
-<line x1="10.6096" y1="371.099" x2="-6.77702" y2="375.758" stroke="#FFFFFF"/>
 <text x="33.2411" y="375.789" font-family="monospace" font-size="18" fill="#FFFFFF" transform="rotate(-105 33.2411 375.789)">3</text>
 <text x="30.1353" y="364.198" font-family="monospace" font-size="18" fill="#FFFFFF" transform="rotate(-105 30.1353 364.198)">3</text>
-<line x1="-3.73233" y1="352.565" x2="-11.6108" y2="353.954" stroke="#FFFFFF"/>
-<line x1="3.40566" y1="330.243" x2="-14.5258" y2="331.812" stroke="#FFFFFF"/>
-<line x1="-7.5" y1="309.5" x2="-15.5" y2="309.5" stroke="#FFFFFF"/>
-<line x1="3.40566" y1="288.757" x2="-14.5258" y2="287.188" stroke="#FFFFFF"/>
-<line x1="-3.73232" y1="266.435" x2="-11.6108" y2="265.046" stroke="#FFFFFF"/>
 <rect x="192" y="0" width="96" height="34" fill="#000000"/>
 <polygon points="240,51 221,34 259,34 " fill="#000000" shape-rendering="crispEdges"/>
 <line x1="192.5" y1="0.5" x2="288.5" y2="0.5" stroke="#ADAAAD"/>

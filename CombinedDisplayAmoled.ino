@@ -62,7 +62,6 @@ GFXcanvas8 generate_inc_map(int d, int sc);
 // raw 4-bit palette indices and a palette edit recolors whole frames atomically.
 #define AMO_SLOT         PRLE_STRIDE(RGB_WIDTH)
 #define AMO_PUSH_LPC     36                            // lines/push chunk (36*450=16200 <= AMO_SEND_BUF)
-#define ND_PACKED4_D     1                             // ND canvas 4-bit packed (0 = 8-bit rollback)
 
 static spi_device_handle_t gAmoSpi = nullptr;
 static inline void amoCS(bool low) { digitalWrite(AMO_CS, low ? LOW : HIGH); }
@@ -215,21 +214,10 @@ void amoRebuildPalette() {
     gPair332[b] = (uint16_t)(gIdx332[b >> 4] | (gIdx332[b & 0x0F] << 8));
 }
 
-// Encode nLines canvas rows into the per-line PackRLE frame at rows
-// [frameY0 .. frameY0+nLines). Streams hold raw palette indices (the RGB332 palette is
-// applied by the push's decode). packed = the source canvas's 4-bit flag: the packed
-// encoder scans the nibbles directly (no unpack temp — half the bytes of the old
-// unpack-then-scan), the 8-bit encoder is the transitional/rollback ND path.
-static void amoEncodeRegion(const uint8_t *idx, int nLines, int frameY0,
-                            uint8_t *comp, uint16_t *lineLen, bool packed) {
-  const size_t srcStride = packed ? (size_t)(RGB_WIDTH >> 1) : (size_t)RGB_WIDTH;
-  for (int r = 0; r < nLines; r++) {
-    const uint8_t *row = idx + (size_t)r * srcStride;
-    uint8_t *slot = comp + (size_t)(frameY0 + r) * AMO_SLOT;
-    lineLen[frameY0 + r] = (uint16_t)(packed ? prle_encode_flat(row, RGB_WIDTH, slot)
-                                             : prle_encode_idx8(row, RGB_WIDTH, slot));
-  }
-}
+// Frame encode now lives in the canvas itself (MyCanvas8::encodeFrame): lines still in
+// run-list form emit via prle_encode_runs with no pixel scan at all — the draw already
+// did the compression — and exploded/flattened lines take the word-at-a-time flat scan.
+// Streams hold raw palette indices; the RGB332 palette is applied by the push's decode.
 
 // Decode the RLE frame chunk-by-chunk into the internal bounce buffer and quad-DMA each chunk.
 // The DMA reads internal SRAM (not PSRAM); only the small compressed data is read from PSRAM,
@@ -338,6 +326,7 @@ void combinedDisplayInit() {
   // attitude sampler + all the draw primitives have a packed4 path. Falls back to PSRAM only if
   // the (now small) internal alloc somehow fails.
   pfd.packed4 = true;
+  pfd.dualMode = true;                     // tape/sky rows stay run-form -> near-free encode
   size_t pfdBytes = MyCanvas8::bufBytes(RGB_WIDTH, PFD_REGION_H, /*p4=*/true);
   // ALWAYS internal SRAM. 4-bit packing halves the PFD to ~74 KB, so it now coexists with the
   // always-on WiFi (~44 KB) + BLE (~68 KB) — the old 8-bit 148 KB canvas could NOT, which is why
@@ -345,13 +334,13 @@ void combinedDisplayInit() {
   uint8_t *pfdBuf = (uint8_t *)heap_caps_malloc(pfdBytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   if (!pfdBuf) pfdBuf = (uint8_t *)heap_caps_malloc(pfdBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   pfd.useBuffer(pfdBuf);
-  // ND canvas -> 4-bit PACKED in PSRAM (ND_PACKED4_D=0 rolls back to 8-bit). Halves the
-  // fillScreen memset (135->67.5 KB, measured 5.8 ms of core0) and the encode's canvas
-  // read, and the map's mapLine takes the inline putNib path instead of the virtual
-  // drawPixel. The nibble RMW on scattered map pixels is the known cost — measured on
-  // BOARD_C as a net WIN for the same trade.
-  nd.packed4 = ND_PACKED4_D;
-  nd.useBuffer((uint8_t *)heap_caps_malloc(MyCanvas8::bufBytes(RGB_WIDTH, ND_CANVAS_H, ND_PACKED4_D),
+  // ND canvas -> 4-bit PACKED dual-mode in PSRAM: fillScreen is O(H) run resets (was a
+  // 5.8 ms 135 KB memset at 8-bit), simple rows encode from their run-lists with no
+  // pixel scan, scattered map rows self-demote to flat once per frame (RUN_CAP), and
+  // mapLine takes the inline putNib path instead of the virtual drawPixel.
+  nd.packed4 = true;
+  nd.dualMode = true;
+  nd.useBuffer((uint8_t *)heap_caps_malloc(MyCanvas8::bufBytes(RGB_WIDTH, ND_CANVAS_H, true),
                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   gCmbPfd = &pfd;
   gCmbNd  = &nd;
@@ -372,11 +361,50 @@ void combinedDisplayInit() {
                    (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 }
 
-// Each core encodes its own region (cores are balanced ~53ms; scheduling rebalances don't
+// Each core encodes its own region (cores are balanced; scheduling rebalances don't
 // help). core1 draws+encodes PFD and pushes the previous frame; core0 draws+encodes ND.
 static SemaphoreHandle_t gNdStart = nullptr;
 static SemaphoreHandle_t gNdDone  = nullptr;
 static state gCmbSnap;
+
+// ---- ND change detection -----------------------------------------------------
+// The ND redraws only when an input that changes its PIXELS changes. Heading is
+// quantized to 0.25 deg — sub-pixel at the ~240 px compass rim — and positions to
+// ~0.3 m (sub-pixel at the deepest zoom), so a quiescent bench/cruise frame hashes
+// identically and the whole core-0 draw+encode is skipped (the previous encoded rows
+// are reused; the palette is applied at push decode, so palette edits never need a
+// redraw). Any real motion changes the key and the ND renders exactly as before.
+uint32_t fplanRev();
+float batteryPercentage();
+static inline void ndkey__mix(uint32_t &h, uint32_t v) { h ^= v; h *= 16777619u; }
+static uint32_t ndFrameKey(const state *s) {
+  uint32_t h = 2166136261u;
+  ndkey__mix(h, (uint32_t)lrintf(s->heading * 4.0f));
+  ndkey__mix(h, (uint32_t)lrintf(s->last_lat * 4e5f));
+  ndkey__mix(h, (uint32_t)lrintf(s->last_lon * 4e5f));
+  ndkey__mix(h, (uint32_t)((s->GPS ? 1 : 0) | (s->has_pos ? 2 : 0) | (s->IMU ? 4 : 0)));
+  ndkey__mix(h, (uint32_t)s->sats);
+  ndkey__mix(h, (uint32_t)lrintf(s->ground_track * 4.0f));
+  ndkey__mix(h, (uint32_t)lrintf(s->ground_speed * 4.0f));
+  ndkey__mix(h, (uint32_t)lrintf(s->home_lat * 4e5f));
+  ndkey__mix(h, (uint32_t)lrintf(s->home_lon * 4e5f));
+  ndkey__mix(h, (uint32_t)s->n_rid);
+  ndkey__mix(h, (uint32_t)s->n_rid_seen);
+  for (int i = 0; i < s->n_rid && i < RID_MAX; i++) {
+    ndkey__mix(h, (uint32_t)lrintf(s->rid[i].lat * 4e5f));
+    ndkey__mix(h, (uint32_t)lrintf(s->rid[i].lon * 4e5f));
+    ndkey__mix(h, (uint32_t)s->rid[i].alt_ft);
+  }
+  ndkey__mix(h, (uint32_t)gMapRangeM);
+  ndkey__mix(h, (uint32_t)gMapLod);
+  if (gMapFieldActive) {
+    ndkey__mix(h, (uint32_t)lrintf(gMapFieldLat * 4e5f) ^ 0x9e3779b9u);
+    ndkey__mix(h, (uint32_t)lrintf(gMapFieldLon * 4e5f));
+  }
+  ndkey__mix(h, fplanRev());
+  ndkey__mix(h, (uint32_t)lrintf(batteryPercentage() * 20.0f));   // 5% corner-bar buckets
+  return h;
+}
 
 void ndDrawTask(void *params) {
   for (;;) {
@@ -384,7 +412,8 @@ void ndDrawTask(void *params) {
     unsigned long t0 = micros();
     drawNavigationDisplay(gCmbNd, &gCmbSnap);
     unsigned long t1 = micros();
-    amoEncodeRegion(gCmbNd->getBuffer(), ND_CANVAS_H, ND_TOP, gComp[gDrawBuf], gLineLen[gDrawBuf], /*packed=*/ND_PACKED4_D);
+    gCmbNd->encodeFrame(gComp[gDrawBuf] + (size_t)ND_TOP * AMO_SLOT,
+                        gLineLen[gDrawBuf] + ND_TOP, AMO_SLOT, 0, ND_CANVAS_H);
     gNdDrawUs = micros() - t0;
     gNdBlitUs = t1 - t0;                // telemetry "nd_blit=": ND draw-ONLY (encode = nd_draw - nd_blit)
     xSemaphoreGive(gNdDone);
@@ -413,19 +442,44 @@ void combinedTask(void *params) {
 #endif
     if (gPaletteDirty) { amoRebuildPalette(); gPaletteDirty = false; }   // config portal edited the palette
     getState(&gCmbSnap);
+    gCmbSnap.heading = lrintf(gCmbSnap.heading * 4.0f) * 0.25f;   // match ndFrameKey's quantum
     unsigned long t0 = micros();
 
+    // Skip the whole core-0 ND pass when its inputs hash unchanged (see ndFrameKey).
+    static uint32_t lastNdKey = 0;
+    static bool     firstFrame = true;
+    static uint8_t  ndStale[2] = { 1, 1 };   // buffer's ND rows older than the newest ND?
+    static int      ndSkips = 0;
+    uint32_t ndKey = ndFrameKey(&gCmbSnap);
+    bool ndRedraw = firstFrame || (ndKey != lastNdKey);
+    firstFrame = false;
+    lastNdKey = ndKey;
+
     gDrawBuf = cur;
-    xSemaphoreGive(gNdStart);   // core 0: draw + encode ND of `cur` (in parallel)
+    if (ndRedraw) xSemaphoreGive(gNdStart);   // core 0: draw + encode ND of `cur` (in parallel)
+    else ndSkips++;
 
     if (pending) amoPushCompressed(gComp[1 - cur], gLineLen[1 - cur]);   // push prev (overlaps ND draw)
     unsigned long tPush = micros();
 
     drawHorizonDisplay(gCmbPfd, gCmbIncMap, &gCmbSnap, /*showCompass*/ false);
-    amoEncodeRegion(gCmbPfd->getBuffer(), ND_TOP, 0, gComp[cur], gLineLen[cur], /*packed=*/true);
+    gCmbPfd->encodeFrame(gComp[cur], gLineLen[cur], AMO_SLOT, 0, ND_TOP);
     unsigned long tDraw = micros();
 
-    xSemaphoreTake(gNdDone, portMAX_DELAY);
+    if (ndRedraw) {
+      xSemaphoreTake(gNdDone, portMAX_DELAY);
+      ndStale[1 - cur] = 1;                  // the other buffer's ND rows are now old
+      ndStale[cur]     = 0;
+    } else if (ndStale[cur]) {
+      // Reuse: copy the newest encoded ND rows into this buffer once; after that,
+      // back-to-back skips cost nothing at all (both buffers already match).
+      const uint8_t *src = gComp[1 - cur] + (size_t)ND_TOP * AMO_SLOT;
+      uint8_t       *dst = gComp[cur]     + (size_t)ND_TOP * AMO_SLOT;
+      for (int y = 0; y < ND_CANVAS_H; y++)
+        memcpy(dst + (size_t)y * AMO_SLOT, src + (size_t)y * AMO_SLOT, gLineLen[1 - cur][ND_TOP + y]);
+      memcpy(gLineLen[cur] + ND_TOP, gLineLen[1 - cur] + ND_TOP, ND_CANVAS_H * sizeof(uint16_t));
+      ndStale[cur] = 0;
+    }
     pending = true;
     cur = 1 - cur;
 
@@ -436,12 +490,13 @@ void combinedTask(void *params) {
       extern volatile unsigned long gProfPfd[8];
       extern volatile unsigned long gProfNd[6];
       unsigned long sum = 0; for (int i = 0; i < 7; i++) sum += gProfPfd[i];
-      USBSerial.printf("prof: push=%lu dec=%lu | pfd tc=%lu tapes=%lu att=%lu post=%lu enc=%lu | nd fill=%lu chart=%lu rose=%lu hdg+rings=%lu ovl=%lu corner=%lu enc=%lu\n",
-                       gPfdBlitUs, gPushDecUs,
+      USBSerial.printf("prof: push=%lu dec=%lu ndskip=%d/16 | pfd tc=%lu tapes=%lu att=%lu post=%lu enc=%lu | nd fill=%lu chart=%lu rose=%lu hdg+rings=%lu ovl=%lu corner=%lu enc=%lu\n",
+                       gPfdBlitUs, gPushDecUs, ndSkips,
                        gProfPfd[0], gProfPfd[1] + gProfPfd[2] + gProfPfd[3] + gProfPfd[4],
                        gProfPfd[5], gProfPfd[6], gPfdDrawUs - sum,
                        gProfNd[0], gProfNd[1], gProfNd[2], gProfNd[3], gProfNd[4], gProfNd[5],
                        gNdDrawUs - gNdBlitUs);
+      ndSkips = 0;
     }
     unsigned long now = millis(), dt = now - prevTime; prevTime = now;
     if (dt > 0) gPfdFps = 0.9f * gPfdFps + 0.1f * (1000.0f / dt);

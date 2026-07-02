@@ -626,7 +626,13 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
   // advances by a constant step; only the per-column base and that step depend
   // on the rotation. Texture-coordinate stepping is in logical space and so is
   // rotation-independent.
-  uint8_t *cbuf = canvas->getBuffer();      // raw buffer (native, unrotated)
+#if (BOARD_C || BOARD_D) && !defined(SVG_RENDER)
+  // Dual-mode canvases: the sampler below pokes raw bytes, so the attitude band's
+  // rows must be FLAT first (tape spans drawn on those rows as run-lists get
+  // rendered; rows outside the band stay run-form and encode near-free).
+  if (canvas->packed4) canvas->flatten(midPointY - (stdW1 - 1), midPointY + stdW1);
+#endif
+  uint8_t *cbuf = canvas->rawBuffer();      // raw buffer (native, unrotated)
   uint8_t *mbuf = inc_map->getBuffer();
   int      mw   = inc_map->width();
   int      mh   = inc_map->height();
@@ -981,11 +987,42 @@ static void mapLine(MyCanvas8 *c, int x0, int y0, int x1, int y1, uint8_t col,
   { extern void svgVecLine(MyCanvas8 *, int, int, int, int, uint8_t, bool);
     svgVecLine(c, x0, y0, x1, y1, col, dashed); return; }
 #endif
+  if (!dashed) {
+    // SOLID lines: clip the segment to the radar circle ANALYTICALLY (one quadratic),
+    // then run a plain Bresenham with no per-pixel circle test. Segments that miss
+    // the circle — most of a zoomed-in chart — cost ~20 float ops and zero pixels
+    // (the old loop walked their full off-screen length testing every step). Dashed
+    // lines keep the per-pixel test so the dash phase stays anchored to the segment.
+    float ax = (float)(x0 - cx), ay = (float)(y0 - cy);
+    float dxf = (float)(x1 - x0), dyf = (float)(y1 - y0);
+    float a2 = dxf * dxf + dyf * dyf;
+    if (a2 < 0.5f) {                                  // degenerate: a point
+      if (mapInCirc(x0, y0, cx, cy, r2)) {
+#if (BOARD_C || BOARD_D) && !defined(SVG_RENDER)
+        if (c->packed4 && c->identity) { c->putNib(x0, y0, col); return; }
+#endif
+        c->drawPixel(x0, y0, col);
+      }
+      return;
+    }
+    float b = ax * dxf + ay * dyf;
+    float cc = ax * ax + ay * ay - (float)r2;
+    float disc = b * b - a2 * cc;
+    if (disc <= 0.0f) return;                         // line misses the circle
+    float sq = sqrtf(disc), inv = 1.0f / a2;
+    float t0 = (-b - sq) * inv, t1 = (-b + sq) * inv;
+    if (t1 < 0.0f || t0 > 1.0f) return;               // segment entirely outside
+    if (t0 < 0.0f) t0 = 0.0f;
+    if (t1 > 1.0f) t1 = 1.0f;
+    int nx1 = x0 + (int)lrintf(t1 * dxf), ny1 = y0 + (int)lrintf(t1 * dyf);
+    x0 += (int)lrintf(t0 * dxf); y0 += (int)lrintf(t0 * dyf);
+    x1 = nx1; y1 = ny1;
+  }
   int dx = abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
   int dy = -abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
   int err = dx + dy, n = 0;
   for (;;) {
-    if ((!dashed || !(n & 4)) && mapInCirc(x0, y0, cx, cy, r2)) {
+    if (!dashed || (!(n & 4) && mapInCirc(x0, y0, cx, cy, r2))) {
 #if (BOARD_C || BOARD_D) && !defined(SVG_RENDER)
       if (c->packed4 && c->identity) c->putNib(x0, y0, col);   // inline nibble write (skip virtual drawPixel)
       else
@@ -1628,20 +1665,32 @@ void drawNavigationDisplay(MyCanvas8 *canvas, state *s) {
 #endif
   ND_PROF(1, _nt);
 
-  for (int n = 0; n < 72; n++) {
-    canvas->setRotationMatrix((n * 5 - angle) * p / 180, width / 2, cyc);
-    if (n % 2 == 0)
-      canvas->drawLine(width / 2, lyt::scaled(10, width) + ringTop, width / 2, lyt::scaled(1, width) + ringTop, IWHITE);
-    else
-      canvas->drawLine(width / 2, lyt::scaled(5, width) + ringTop, width / 2, lyt::scaled(1, width) + ringTop, IWHITE);
-    if (n % 6 == 0) {
-      char str[4];
-      if (n / 2 < 10)
-        sprintf(str, "0%d", n / 2);
-      else
-        sprintf(str, "%d", n / 2);
-      printCentered(canvas, str, width / 2, lyt::scaled(17, width) + ringTop);
+  // Compass ticks: rotate the two ENDPOINTS and draw a straight line (identity
+  // Bresenham + the fast writePixel path) instead of per-pixel float transforms
+  // under the rotation matrix. Same matrix math, applied twice per tick instead of
+  // per pixel. The 30-deg labels are glyphs and keep the matrix (12 of 72 steps).
+  {
+    canvas->setRotationMatrix();                    // ticks draw in identity space
+    float dLong  = (float)(lyt::scaled(10, width) + ringTop - cyc);
+    float dShort = (float)(lyt::scaled(5, width)  + ringTop - cyc);
+    float dTip   = (float)(lyt::scaled(1, width)  + ringTop - cyc);
+    int   cxw    = width / 2;
+    for (int n = 0; n < 72; n++) {
+      float th = (n * 5 - angle) * p / 180.0f;
+      float snt = sinf(th), cst = cosf(th);
+      float dA = (n % 2 == 0) ? dLong : dShort;     // x' = -sin(th)*(y-cy)+cx, y' = cos(th)*(y-cy)+cy
+      canvas->drawLine((int)lrintf(cxw - snt * dA),   (int)lrintf(cyc + cst * dA),
+                       (int)lrintf(cxw - snt * dTip), (int)lrintf(cyc + cst * dTip), IWHITE);
     }
+  }
+  for (int n = 0; n < 72; n += 6) {                 // rotated labels (matrix per label)
+    canvas->setRotationMatrix((n * 5 - angle) * p / 180, width / 2, cyc);
+    char str[4];
+    if (n / 2 < 10)
+      sprintf(str, "0%d", n / 2);
+    else
+      sprintf(str, "%d", n / 2);
+    printCentered(canvas, str, width / 2, lyt::scaled(17, width) + ringTop);
   }
 
   canvas->setRotationMatrix();

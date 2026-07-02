@@ -253,6 +253,8 @@ struct Pair4 {                            // one packed4 real/nano canvas pair
     memset(rb, 0, (size_t)stride * h);
     memset(nb, 0, (size_t)stride * h);
     R = new RealCanvas8((uint16_t)w, (uint16_t)h, false); R->packed4 = true; R->useBuffer(rb);
+    R->dualMode = true;   // the REAL canvas is dual-mode now too — this fuzz is the
+                          // byte-equivalence oracle for its splice/explode policy
     N = new MyCanvas8  ((uint16_t)w, (uint16_t)h, false); N->packed4 = true; N->useBuffer(nb);
   }
 };
@@ -277,6 +279,7 @@ static void testCanvasPacked4() {
       if (rnd() % 12 == 0) {             // flatten + raw poke (attitude-sampler contract)
         int y0 = rndi(0, p.H - 1), y1 = rndi(y0 + 1, p.H);
         p.N->flatten(y0, y1);
+        p.R->flatten(y0, y1);            // the real canvas is dual-mode too: same contract
         for (int t = 0; t < 16; t++) {
           int yy = rndi(y0, y1 - 1), bb = rndi(0, p.stride - 1);
           uint8_t v = (uint8_t)((rndi(0, 14) << 4) | rndi(0, 14));   // palette nibbles only
@@ -294,6 +297,8 @@ static void testCanvasPacked4() {
     int y0 = 0, y1 = p.H;
     if (rnd() % 4 == 0) { y0 = rndi(0, p.H - 1); y1 = rndi(y0 + 1, p.H); }
     p.N->encodeFrame(comp, lineLen, (size_t)p.stride, y0, y1);
+    p.R->getBuffer();                     // flatten the (dual-mode) reference: the raw
+                                          // byte compares below need plain packed nibbles
     for (int y = y0; y < y1; y++) {
       CHECK(lineLen[y - y0] <= p.stride, "encodeFrame bound f=%d y=%d len=%d", f, y, lineLen[y - y0]);
       CHECK(prle_decode_flat(comp + (size_t)(y - y0) * p.stride, lineLen[y - y0], p.W, decLine),
