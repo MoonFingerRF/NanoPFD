@@ -202,11 +202,24 @@ void amoRebuildPalette() {
 // applied only on emit, so a flat line costs ~nothing (skips its run) -> cheaper than a
 // straight index->RGB332 convert on our mostly-flat content.
 static void amoEncodeRegion(const uint8_t *idx, int nLines, int frameY0,
-                            uint8_t *comp, uint16_t *lineLen) {
+                            uint8_t *comp, uint16_t *lineLen, bool packed) {
+  if (!packed) {                                   // 8-bit canvas (ND): encode straight from index
+    for (int r = 0; r < nLines; r++) {
+      int y = frameY0 + r;
+      lineLen[y] = (uint16_t)rle332_encode_indexed(idx + (size_t)r * RGB_WIDTH, RGB_WIDTH,
+                                                   comp + (size_t)y * AMO_LINE_STRIDE, gIdx332);
+    }
+    return;
+  }
+  // 4-bit PACKED canvas (PFD): unpack each row's nibbles (even x = HIGH nibble) into an 8-bit
+  // line, then RLE-encode. Only core1 (PFD) takes this path, so the stack temp isn't shared.
+  const int packStride = RGB_WIDTH >> 1;           // bytes per packed row (RGB_WIDTH is even)
+  uint8_t line8[RGB_WIDTH];
   for (int r = 0; r < nLines; r++) {
+    const uint8_t *pr = idx + (size_t)r * packStride;
+    for (int b = 0; b < packStride; b++) { uint8_t v = pr[b]; line8[2 * b] = v >> 4; line8[2 * b + 1] = v & 0x0F; }
     int y = frameY0 + r;
-    lineLen[y] = (uint16_t)rle332_encode_indexed(idx + (size_t)r * RGB_WIDTH, RGB_WIDTH,
-                                                 comp + (size_t)y * AMO_LINE_STRIDE, gIdx332);
+    lineLen[y] = (uint16_t)rle332_encode_indexed(line8, RGB_WIDTH, comp + (size_t)y * AMO_LINE_STRIDE, gIdx332);
   }
 }
 
@@ -260,15 +273,22 @@ void combinedDisplayInit() {
   // PSRAM) so the fast RAM matters. ND canvas -> PSRAM: the ND draw is COMPUTE-bound (measured
   // 37ms IDENTICAL in internal vs PSRAM — it's map math/Bresenham, not pixel writes), so SRAM
   // would give it no speedup, and only one large contiguous internal block exists anyway.
-  // Canvas -> PSRAM when the WiFi stack needs the internal SRAM: CONFIG (AP) mode or flight
-  // mode with WiFi RID on (gRidWifi). Both run lower fps; plain flight keeps it internal.
-  bool apMode = webConfigApMode() || gRidWifi;
-  uint8_t *pfdBuf = apMode ? nullptr
-    : (uint8_t *)heap_caps_malloc((size_t)RGB_WIDTH * PFD_REGION_H, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  if (!pfdBuf)
-    pfdBuf = (uint8_t *)heap_caps_malloc((size_t)RGB_WIDTH * PFD_REGION_H,
-                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  // PFD canvas -> 4-bit PACKED in INTERNAL SRAM. Packing halves it (~74 KB), so it fits fast
+  // internal SRAM even with the WiFi AP + both Remote ID receivers running (the 8-bit 148 KB
+  // version did NOT, and spilled to PSRAM -> PFD draw 39->59 ms + PSRAM contention). The
+  // attitude sampler + all the draw primitives have a packed4 path. Falls back to PSRAM only if
+  // the (now small) internal alloc somehow fails.
+  pfd.packed4 = true;
+  size_t pfdBytes = MyCanvas8::bufBytes(RGB_WIDTH, PFD_REGION_H, /*p4=*/true);
+  // ALWAYS internal SRAM. 4-bit packing halves the PFD to ~74 KB, so it now coexists with the
+  // always-on WiFi (~44 KB) + BLE (~68 KB) — the old 8-bit 148 KB canvas could NOT, which is why
+  // it used to spill to PSRAM (and cost ~half the fps). PSRAM only as a safety fallback.
+  uint8_t *pfdBuf = (uint8_t *)heap_caps_malloc(pfdBytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (!pfdBuf) pfdBuf = (uint8_t *)heap_caps_malloc(pfdBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   pfd.useBuffer(pfdBuf);
+  // ND canvas -> 8-bit in PSRAM. Its map draw is COMPUTE-bound (scattered Bresenham pixels), and
+  // 4-bit nibble read-modify-writes would slow those ~2x; with the PFD out of PSRAM the ND has
+  // the PSRAM bandwidth to itself.
   nd.useBuffer((uint8_t *)heap_caps_malloc((size_t)RGB_WIDTH * ND_CANVAS_H,
                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   gCmbPfd = &pfd;
@@ -281,8 +301,9 @@ void combinedDisplayInit() {
   gLineLen[1] = (uint16_t *)heap_caps_malloc(RGB_HEIGHT * sizeof(uint16_t), MALLOC_CAP_INTERNAL);
   gBounce  = (uint8_t *)heap_caps_malloc((size_t)AMO_PUSH_LPC * RGB_WIDTH, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   amoSetAddr(0, 0, RGB_WIDTH - 1, RGB_HEIGHT - 1);   // address window is constant -> set ONCE
-  USBSerial.printf("AMOLED: combined %dx%d RGB332+RLE (stride=%d), iram free=%u\n",
+  USBSerial.printf("AMOLED: combined %dx%d RGB332+RLE (stride=%d), PFD=4bit/%s, iram free=%u\n",
                    RGB_WIDTH, RGB_HEIGHT, (int)AMO_LINE_STRIDE,
+                   esp_ptr_internal(pfdBuf) ? "SRAM" : "PSRAM",
                    (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 }
 
@@ -297,7 +318,7 @@ void ndDrawTask(void *params) {
     xSemaphoreTake(gNdStart, portMAX_DELAY);
     unsigned long t0 = micros();
     drawNavigationDisplay(gCmbNd, &gCmbSnap);
-    amoEncodeRegion(gCmbNd->getBuffer(), ND_CANVAS_H, ND_TOP, gComp[gDrawBuf], gLineLen[gDrawBuf]);
+    amoEncodeRegion(gCmbNd->getBuffer(), ND_CANVAS_H, ND_TOP, gComp[gDrawBuf], gLineLen[gDrawBuf], /*packed=*/false);
     gNdDrawUs = micros() - t0;
     xSemaphoreGive(gNdDone);
   }
@@ -334,7 +355,7 @@ void combinedTask(void *params) {
     unsigned long tPush = micros();
 
     drawHorizonDisplay(gCmbPfd, gCmbIncMap, &gCmbSnap, /*showCompass*/ false);
-    amoEncodeRegion(gCmbPfd->getBuffer(), ND_TOP, 0, gComp[cur], gLineLen[cur]);
+    amoEncodeRegion(gCmbPfd->getBuffer(), ND_TOP, 0, gComp[cur], gLineLen[cur], /*packed=*/true);
     unsigned long tDraw = micros();
 
     xSemaphoreTake(gNdDone, portMAX_DELAY);

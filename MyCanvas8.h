@@ -4,9 +4,9 @@
 #include <Fonts/FreeSans9pt7b.h>
 #include <Fonts/FreeMono9pt7b.h>
 
-#if BOARD_C && !defined(SVG_RENDER)
+#if (BOARD_C || BOARD_D) && !defined(SVG_RENDER)
 // ============================================================================
-//  MyCanvas8 — BOARD_C: a palette canvas that is EITHER 8-bit (1 px/byte) or 4-bit
+//  MyCanvas8 — BOARD_C / BOARD_D: a palette canvas that is EITHER 8-bit (1 px/byte) or 4-bit
 //  PACKED (2 px/byte), selected per-instance by `packed4`.
 //
 //  Why both: 4-bit halves the canvas, freeing ~84 KB of internal SRAM so the PFD canvas
