@@ -261,9 +261,64 @@ struct Op {                              // parameters drawn ONCE, applied to bo
   float ang, cx, cy;
   std::vector<int16_t> pts;              // pixel storm / rotated-batch coordinates
 };
-static Op makeOp(int W, int H) {
+// Shared blit source + packed test bitmap for op kinds 10/11 (deterministic content:
+// some rows stay in run form, some are scattered-flat, so blits read both forms).
+static const int BLIT_W = 37, BLIT_H = 21;   // odd width: stresses the pad nibble
+static MyCanvas8 *blitSrc() {
+  static MyCanvas8 *s = nullptr;
+  if (!s) {
+    s = new MyCanvas8((uint16_t)BLIT_W, (uint16_t)BLIT_H, true);
+    s->packed4 = true; s->dualMode = true;
+    s->fillScreen(2);
+    for (int y = 0; y < BLIT_H; y += 3) s->drawFastHLine(1, y, BLIT_W - 4, (uint16_t)(y % 15));
+    s->fillRect(5, 4, 12, 9, 6);
+    for (int t = 0; t < 60; t++) s->writePixel((int16_t)((t * 7) % BLIT_W),
+                                               (int16_t)((t * 5) % BLIT_H), (uint16_t)(t % 15));
+  }
+  return s;
+}
+static const int TB_W = 21, TB_H = 9;         // odd width: stride 11 with a pad nibble
+static const uint8_t *testBmp() {
+  static uint8_t b[((TB_W + 1) / 2) * TB_H];
+  static bool init = false;
+  if (!init) {
+    init = true;
+    for (int y = 0; y < TB_H; y++)
+      for (int x = 0; x < TB_W; x += 2) {
+        uint8_t hi = (uint8_t)((x * 7 + y * 13) % 15);
+        uint8_t lo = (uint8_t)(((x + 1) * 7 + y * 13) % 15);
+        b[y * ((TB_W + 1) / 2) + x / 2] = (uint8_t)((hi << 4) | (x + 1 < TB_W ? lo : 0));
+      }
+  }
+  return b;
+}
+
+static Op makeOp(int W, int H, int maxKind = 9) {
   Op o{};
-  o.kind = rndi(0, 9);
+  o.kind = rndi(0, maxKind);
+  if (o.kind == 10) {                    // blitRect from the shared source canvas
+    o.pts.push_back((int16_t)rndi(-6, BLIT_W + 4));   // sx
+    o.pts.push_back((int16_t)rndi(-6, BLIT_H + 4));   // sy
+    o.w = (int16_t)rndi(-4, BLIT_W + 8);
+    o.h = (int16_t)rndi(-4, BLIT_H + 8);
+    o.x = (int16_t)rndi(-10, W + 8);                  // dx
+    o.y = (int16_t)rndi(-10, H + 8);                  // dy
+    o.cx = (float)rndi(-1, 14);                       // transparent index (-1 = opaque)
+    return o;
+  }
+  if (o.kind == 11) {                    // drawIndexedBitmap (packed 2 px/byte source)
+    o.x = (int16_t)rndi(-8, W + 6);
+    o.y = (int16_t)rndi(-8, H + 6);
+    o.cx = (float)rndi(-1, 14);
+    return o;
+  }
+  if (o.kind == 12) {                    // vScroll (native row records)
+    o.y = (int16_t)rndi(-4, H + 4);
+    o.h = (int16_t)rndi(-4, H + 8);
+    o.x = (int16_t)rndi(-12, 12);                     // dy
+    o.col = (uint16_t)rndi(0, 14);
+    return o;
+  }
   if (o.kind == 9) {                     // classic-font text (blitter-vs-stock oracle)
     o.x = (int16_t)rndi(-12, W + 6);     // includes edge-clipped glyph starts
     o.y = (int16_t)rndi(-12, H + 6);
@@ -322,6 +377,17 @@ template <class C> static void applyOp(C &c, const Op &o) {
       break;
   }
 }
+// Kinds 10-12 exist only on PackCanvas (blit / indexed bitmap / vScroll) — the Ref8
+// delegate oracle predates them, so they get a non-template dispatcher used by the
+// packed4 pair test only.
+static void applyOpNew(MyCanvas8 &c, const Op &o) {
+  switch (o.kind) {
+    case 10: c.blitRect(*blitSrc(), o.pts[0], o.pts[1], o.w, o.h, o.x, o.y, (int16_t)o.cx); break;
+    case 11: c.drawIndexedBitmap(o.x, o.y, testBmp(), TB_W, TB_H, (int16_t)o.cx); break;
+    case 12: c.vScroll(o.y, o.h, o.x, (uint8_t)o.col); break;
+    default: applyOp(c, o); break;
+  }
+}
 
 struct Pair4 {                            // one packed4 real/nano canvas pair
   int W, H, stride;
@@ -371,9 +437,15 @@ static void testCanvasPacked4() {
         }
         continue;
       }
-      Op o = makeOp(p.W, p.H);
-      applyOp(*p.R, o);
-      applyOp(*p.N, o);
+      Op o = makeOp(p.W, p.H, 12);       // incl. blit / indexed bitmap / vScroll
+      applyOpNew(*p.R, o);
+      applyOpNew(*p.N, o);
+    }
+    // getPixel oracle: FLAT read (R) vs run-walk read (N), incl. out-of-bounds
+    for (int t = 0; t < 32; t++) {
+      int16_t gx = (int16_t)rndi(-3, p.W + 2), gy = (int16_t)rndi(-3, p.H + 2);
+      CHECK(p.R->getPixel(gx, gy) == p.N->getPixel(gx, gy),
+            "getPixel mismatch f=%d at (%d,%d)", f, gx, gy);
     }
     // stats + encode BEFORE flatten (so RUNS lines exercise prle_encode_runs)
     for (int y = 0; y < p.H; y++) { runsLines += p.N->lineIsRuns(y); totLines++; }
@@ -449,7 +521,29 @@ static void testCanvasMechanics() {      // direct spec-conformance checks (§3)
   CHECK(MyCanvas8::bufBytes(480, 640, true)  == RealCanvas8::bufBytes(480, 640, true) &&
         MyCanvas8::bufBytes(480, 640, false) == RealCanvas8::bufBytes(480, 640, false),
         "bufBytes mismatch");
-  printf("  canvas mechanics: fillScreen=1run, splice merge, RUN_CAP explode, bufBytes OK\n");
+  // vScroll must MOVE line records: a run-form row stays run-form after scrolling
+  N.fillScreen(1);
+  N.drawFastHLine(0, 5, W, 9);
+  N.vScroll(0, H, 3, 0);                       // down 3: row 5 content lands on row 8
+  CHECK(N.lineIsRuns(8), "vScroll: run-form row must stay run-form");
+  CHECK(N.getPixel(4, 8) == 9, "vScroll: content must move (got %d)", N.getPixel(4, 8));
+  CHECK(N.getPixel(4, 0) == 0 && N.lineIsRuns(0), "vScroll: vacated row = fill run");
+  // 8-bit blit + getPixel sanity vs a hand loop
+  {
+    MyCanvas8 A(24, 10), B(24, 10);
+    for (int y = 0; y < 10; y++) for (int x = 0; x < 24; x++)
+      A.drawPixel((int16_t)x, (int16_t)y, (uint16_t)((x + y) % 15));
+    B.fillScreen(0);
+    B.blitRect(A, 2, 1, 20, 8, 1, 1, /*transparent*/ 3);
+    for (int y = 0; y < 8; y++) for (int x = 0; x < 20; x++) {
+      uint8_t sc = A.getPixel((int16_t)(2 + x), (int16_t)(1 + y));
+      uint8_t expect = (sc == 3) ? 0 : sc;
+      CHECK(B.getPixel((int16_t)(1 + x), (int16_t)(1 + y)) == expect,
+            "8-bit blit mismatch at (%d,%d)", x, y);
+    }
+  }
+  printf("  canvas mechanics: fillScreen=1run, splice merge, RUN_CAP explode, bufBytes,\n"
+         "    vScroll record-move, 8-bit blit+getPixel OK\n");
 }
 
 int main() {

@@ -675,6 +675,8 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
     const int32_t dfy = (int32_t)lrintf(-myx * 65536.0f);
     const int     mh2 = 2 * (mh - 1);
     const int     ymA = stdW1 - 1;
+    const size_t  slotB = canvas->lineSlotBytes();   // packed rows are SLOTS (even-rounded
+                                                     // stride), not global (y*W + x) >> 1
     for (int y = -ymA; y <= ymA; y++) {
       int xext = (int)sqrtf((float)(r2 - y * y));
       if (xext > stdW2) xext = stdW2;
@@ -683,7 +685,7 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
       int32_t fx = (int32_t)lrintf((stdW1 - mxx * (float)x - mxy * (float)y) * 65536.0f);
       int32_t fy = (int32_t)lrintf((angle - myx * (float)x - myy * (float)y) * 65536.0f);
       int cx = midPointX + x;
-      uint8_t *bp = cbuf + (((size_t)(midPointY + y) * nativeW + cx) >> 1);
+      uint8_t *bp = cbuf + (size_t)(midPointY + y) * slotB + (cx >> 1);
       if (cx & 1) {                                    // odd leading pixel: low nibble
         int piy = fy >> 16;
         if (piy < 0) piy = -piy; else if (piy >= mh) piy = mh2 - piy;
