@@ -3,32 +3,30 @@
 //
 //  Single 450x600 (portrait) AMOLED over QSPI. COMBINED layout (PFD top, ND below)
 //  reusing drawHorizonDisplay/drawNavigationDisplay + the color_index palette.
+//  Panel + PMIC specifics live in libs/rm690b0 + libs/sy6970; the frame pipeline
+//  (dual-mode PackCanvas draw -> PackRLE per-line streams -> decode+QSPI push)
+//  lives here.
 //
-//  SELF-CONTAINED RM690B0 QSPI driver (no LilyGo/SensorLib/XPowersLib). Working
-//  settings: PORTRAIT MADCTL 0x00 + 16px col offset; RGB332 8bpp (0x3A=0x02);
-//  PMIC-EN(GPIO9) high + SY6970 watchdog off; 80 MHz request (~40 MHz effective).
-//
-//  PERF / OVERLAP: true async (queued) QSPI DMA does NOT work on this panel —
-//  sustained queued transfers never signal completion (post_cb never fires;
-//  get_trans_result deadlocks when queued-ahead). So the push stays a reliable
-//  POLLING transfer, and the overlap is done with the SECOND CORE instead: core 1
-//  finishes the PFD early, then pushes the PREVIOUS (complete, double-buffered)
-//  frame WHILE core 0 is still drawing this frame's ND. The 13 ms push hides under
-//  the longer ND draw -> ~20 fps, fully reliable. (RGB332 already took ~12 -> 16.)
+//  PERF / OVERLAP: the push is a POLLING transfer (queued QSPI DMA is broken on
+//  this panel — see RM690B0.h), overlapped via the SECOND CORE: core 1 pushes the
+//  PREVIOUS (complete, double-buffered) frame while core 0 draws this frame's ND;
+//  the ND pass is skipped entirely on frames where its inputs are unchanged
+//  (ndFrameKey below).
 // ============================================================================
 #include "config.h"
 #if BOARD_D
 
 #include <Wire.h>
-#include "driver/spi_master.h"
 #include "Arduino_GFX_Library.h"
 #include "MyCanvas8.h"
 #include "State.h"
 #include "layout.h"
-#include "PackRLE.h"
+#include "libs/packgfx/PackRLE.h"
+#include "libs/rm690b0/RM690B0.h"
+#include "libs/sy6970/SY6970.h"
 #define PACKRLE_MICROBENCH 0            // 1 = print head-to-head codec timings at boot
 #if PACKRLE_MICROBENCH
-#include "RLE332.h"                     // microbench comparison only
+#include "tools/gfxbench/RLE332.h"  // microbench comparison only
 #endif
 
 extern uint16_t color_index[];
@@ -41,146 +39,25 @@ extern volatile unsigned long gNdBlitUs;    // reused: ND draw-ONLY time (teleme
 void getState(state *out);
 GFXcanvas8 generate_inc_map(int d, int sc);
 
-// ---- self-contained RM690B0 QSPI driver ------------------------------------
-#define AMO_SPI_HOST  SPI3_HOST
+// ---- panel + PMIC (libs/rm690b0, libs/sy6970) -------------------------------
 #define AMO_QSPI_HZ   80000000               // request 80; GPIO matrix caps effective ~40 MHz (clean)
-#define AMO_D0  14
-#define AMO_D1  10
-#define AMO_D2  16
-#define AMO_D3  12
-#define AMO_SCK 15
-#define AMO_CS  11
-#define AMO_RST 13
-#define AMO_PMIC_EN 9
 #define AMO_SEND_BUF 16384                   // pixels per QSPI chunk
-#define AMO_MADCTL  (0x00)                   // portrait (vendor rotation 1)
-#define AMO_OFF_X   16
-#define AMO_OFF_Y   0
 // Fixed per-line compressed slot. PackRLE's provable worst case is exactly flat-packed4
-// size — PRLE_STRIDE(450) = 225 B vs the old RLE332_MAX_BYTES(450) = 455 B, halving the
-// comp buffers. The palette is applied at PUSH time (prle_decode_lut8), so streams hold
-// raw 4-bit palette indices and a palette edit recolors whole frames atomically.
+// size — PRLE_STRIDE(450) = 225 B. The palette is applied at PUSH time (decode), so
+// streams hold raw 4-bit palette indices and a palette edit recolors whole frames
+// atomically.
 #define AMO_SLOT         PRLE_STRIDE(RGB_WIDTH)
 #define AMO_PUSH_LPC     36                            // lines/push chunk (36*450=16200 <= AMO_SEND_BUF)
 
-static spi_device_handle_t gAmoSpi = nullptr;
-static inline void amoCS(bool low) { digitalWrite(AMO_CS, low ? LOW : HIGH); }
+static RM690B0 gAmo;
+static SY6970  gPmic(Wire);                  // on the shared sensor/touch I2C bus (6/7)
+// T4-S3 wiring: D0=14 D1=10 D2=16 D3=12 SCK=15 CS=11 RST=13 PMIC-EN=9; portrait
+// MADCTL 0x00 with a 16-px column offset (vendor rotation 1).
+static const RM690B0::Pins AMO_PINS = { 14, 10, 16, 12, 15, 11, 13, 9 };
 
-static void amoWrite(uint8_t reg, const uint8_t *params, uint32_t len) {
-  spi_transaction_t t; memset(&t, 0, sizeof(t));
-  t.flags = SPI_TRANS_MULTILINE_CMD | SPI_TRANS_MULTILINE_ADDR;
-  t.cmd  = 0x02;
-  t.addr = (uint32_t)reg << 8;
-  if (len) { t.tx_buffer = params; t.length = 8 * len; }
-  amoCS(true); spi_device_polling_transmit(gAmoSpi, &t); amoCS(false);
-}
-
-static void amoSetAddr(uint16_t xs, uint16_t ys, uint16_t xe, uint16_t ye) {
-  xs += AMO_OFF_X; xe += AMO_OFF_X; ys += AMO_OFF_Y; ye += AMO_OFF_Y;
-  uint8_t c[4] = { (uint8_t)(xs >> 8), (uint8_t)xs, (uint8_t)(xe >> 8), (uint8_t)xe };
-  uint8_t r[4] = { (uint8_t)(ys >> 8), (uint8_t)ys, (uint8_t)(ye >> 8), (uint8_t)ye };
-  amoWrite(0x2A, c, 4);          // CASET
-  amoWrite(0x2B, r, 4);          // RASET
-  amoWrite(0x2C, NULL, 0);       // RAMWR
-}
-
-// Polling quad-write of the RGB332 frame (1 byte/pixel) in SEND_BUF-pixel chunks.
-static void amoPush(const uint8_t *data, uint32_t len) {
-  const uint8_t *p = data; bool first = true;
-  amoCS(true);
-  while (len) {
-    uint32_t chunk = len > AMO_SEND_BUF ? AMO_SEND_BUF : len;
-    spi_transaction_ext_t t; memset(&t, 0, sizeof(t));
-    if (first) {
-      t.base.flags = SPI_TRANS_MODE_QIO;
-      t.base.cmd = 0x32; t.base.addr = 0x002C00; first = false;
-    } else {
-      t.base.flags = SPI_TRANS_MODE_QIO | SPI_TRANS_VARIABLE_CMD |
-                     SPI_TRANS_VARIABLE_ADDR | SPI_TRANS_VARIABLE_DUMMY;
-      t.command_bits = 0; t.address_bits = 0; t.dummy_bits = 0;
-    }
-    t.base.tx_buffer = p; t.base.length = chunk * 8;   // 8 bits/pixel (RGB332)
-    spi_device_polling_transmit(gAmoSpi, (spi_transaction_t *)&t);
-    len -= chunk; p += chunk;
-  }
-  amoCS(false);
-}
-
-static bool amoBegin() {
-  pinMode(AMO_CS, OUTPUT);      digitalWrite(AMO_CS, HIGH);
-  pinMode(AMO_PMIC_EN, OUTPUT); digitalWrite(AMO_PMIC_EN, HIGH);   // enable the panel power rail
-  pinMode(AMO_RST, OUTPUT);
-  digitalWrite(AMO_RST, HIGH);  delay(20);
-  digitalWrite(AMO_RST, LOW);   delay(20);
-  digitalWrite(AMO_RST, HIGH);  delay(120);
-
-  spi_bus_config_t bus; memset(&bus, 0, sizeof(bus));
-  bus.data0_io_num = AMO_D0; bus.data1_io_num = AMO_D1;
-  bus.data2_io_num = AMO_D2; bus.data3_io_num = AMO_D3;
-  bus.data4_io_num = bus.data5_io_num = bus.data6_io_num = bus.data7_io_num = -1;
-  bus.sclk_io_num = AMO_SCK;
-  bus.max_transfer_sz = (AMO_SEND_BUF * 16) + 8;
-  bus.flags = SPICOMMON_BUSFLAG_MASTER | SPICOMMON_BUSFLAG_GPIO_PINS;
-  if (spi_bus_initialize(AMO_SPI_HOST, &bus, SPI_DMA_CH_AUTO) != ESP_OK) return false;
-
-  spi_device_interface_config_t dev; memset(&dev, 0, sizeof(dev));
-  dev.command_bits = 8; dev.address_bits = 24; dev.mode = 0;
-  dev.clock_speed_hz = AMO_QSPI_HZ; dev.spics_io_num = -1;
-  dev.flags = SPI_DEVICE_HALFDUPLEX; dev.queue_size = 1;
-  if (spi_bus_add_device(AMO_SPI_HOST, &dev, &gAmoSpi) != ESP_OK) return false;
-
-  static const struct { uint8_t reg, param, len; } seq[] = {
-    {0xFE,0x20,0x01},{0x26,0x0A,0x01},{0x24,0x80,0x01},{0x5A,0x51,0x01},{0x5B,0x2E,0x01},
-    {0xFE,0x00,0x01},{0x3A,0x02,0x01},{0xC2,0x00,0x21},{0x35,0x00,0x01},{0x51,0x00,0x01},  // 3A=0x02: RGB332
-    {0x11,0x00,0x80},{0x29,0x00,0x20},{0x51,0xFF,0x01},
-  };
-  for (uint32_t i = 0; i < sizeof(seq) / sizeof(seq[0]); i++) {
-    amoWrite(seq[i].reg, &seq[i].param, seq[i].len & 0x1F);
-    if (seq[i].len & 0x80) delay(120);
-    if (seq[i].len & 0x20) delay(10);
-  }
-  uint8_t madctl = AMO_MADCTL;          amoWrite(0x36, &madctl, 1);
-  uint8_t br = (uint8_t)AMOLED_BRIGHTNESS; amoWrite(0x51, &br, 1);
-  return true;
-}
-
-static void sy6970DisableWatchdog() {   // @0x6A on the onboard 6/7 I2C; disable the ~40s watchdog
-  const uint8_t ADDR = 0x6A, REG07 = 0x07;
-  Wire.beginTransmission(ADDR); Wire.write(REG07);
-  if (Wire.endTransmission(false) != 0) { USBSerial.println("AMOLED: SY6970 not found @0x6A"); return; }
-  if (Wire.requestFrom(ADDR, (uint8_t)1) != 1) return;
-  uint8_t v = Wire.read() & 0xCF;
-  Wire.beginTransmission(ADDR); Wire.write(REG07); Wire.write(v); Wire.endTransmission();
-  USBSerial.printf("AMOLED: SY6970 watchdog disabled (REG07=0x%02X)\n", v);
-}
-
-// Turn on the SY6970's battery-voltage ADC: continuous ~1 Hz conversions (REG02
-// CONV_RATE) so REG0E stays fresh, and drop SYS_MIN to 3.0 V (REG03) so the reading
-// stays valid down into the low-battery zone on battery-only power. Pair with
-// sy6970ReadVbat(). The T4-S3 has no battery divider pin — VBAT is PMIC-only.
-static void sy6970EnableBatteryADC() {
-  const uint8_t ADDR = 0x6A;
-  Wire.beginTransmission(ADDR); Wire.write(0x03);          // REG03: SYS_MIN bits[3:1] -> 3.0 V
-  if (Wire.endTransmission(false) == 0 && Wire.requestFrom(ADDR, (uint8_t)1) == 1) {
-    uint8_t v = Wire.read() & ~0x0E;
-    Wire.beginTransmission(ADDR); Wire.write(0x03); Wire.write(v); Wire.endTransmission();
-  }
-  Wire.beginTransmission(ADDR); Wire.write(0x02);          // REG02: CONV_RATE bit6 -> continuous ADC
-  if (Wire.endTransmission(false) == 0 && Wire.requestFrom(ADDR, (uint8_t)1) == 1) {
-    uint8_t v = Wire.read() | 0x40;
-    Wire.beginTransmission(ADDR); Wire.write(0x02); Wire.write(v); Wire.endTransmission();
-  }
-}
-
-// Read the SY6970 battery-voltage ADC (REG0E): VBAT = 2.304 V + 20 mV * N. Returns
-// 0 if the PMIC doesn't answer. Shares the sensor I2C bus -> call from the sensor task.
-float sy6970ReadVbat() {
-  const uint8_t ADDR = 0x6A;
-  Wire.beginTransmission(ADDR); Wire.write(0x0E);
-  if (Wire.endTransmission(false) != 0)         return 0.0f;
-  if (Wire.requestFrom(ADDR, (uint8_t)1) != 1)  return 0.0f;
-  return 2.304f + 0.020f * (Wire.read() & 0x7F);
-}
+// The sensor task reads battery voltage through this (see updateBatteryPMIC): the
+// PMIC shares the sensor I2C bus, so all PMIC traffic stays on that task.
+float sy6970ReadVbat() { return gPmic.readVbat(); }
 
 // ---- combined render state -------------------------------------------------
 static MyCanvas8  *gCmbPfd    = nullptr;   // RGB_WIDTH x PFD_REGION_H (top)
@@ -222,11 +99,11 @@ void amoRebuildPalette() {
 // Decode the RLE frame chunk-by-chunk into the internal bounce buffer and quad-DMA each chunk.
 // The DMA reads internal SRAM (not PSRAM); only the small compressed data is read from PSRAM,
 // so the push no longer fights the concurrent ND draw for PSRAM bandwidth.
-static unsigned long gPushDecUs = 0, gPushXfrUs = 0;   // PROF: decode vs QSPI split
+static unsigned long gPushDecUs = 0;                   // PROF: decode share of the push
 static void amoPushCompressed(const uint8_t *comp, const uint16_t *lineLen) {
   bool first = true;
   unsigned long decUs = 0, t;
-  amoCS(true);
+  gAmo.ramBegin();
   for (int y0 = 0; y0 < RGB_HEIGHT; y0 += AMO_PUSH_LPC) {
     int lines = RGB_HEIGHT - y0; if (lines > AMO_PUSH_LPC) lines = AMO_PUSH_LPC;
     t = micros();
@@ -240,18 +117,10 @@ static void amoPushCompressed(const uint8_t *comp, const uint16_t *lineLen) {
         memset(gBounce + (size_t)j * RGB_WIDTH, 0, RGB_WIDTH);
     }
     decUs += micros() - t;
-    spi_transaction_ext_t tr; memset(&tr, 0, sizeof(tr));
-    if (first) {
-      tr.base.flags = SPI_TRANS_MODE_QIO; tr.base.cmd = 0x32; tr.base.addr = 0x002C00; first = false;
-    } else {
-      tr.base.flags = SPI_TRANS_MODE_QIO | SPI_TRANS_VARIABLE_CMD |
-                      SPI_TRANS_VARIABLE_ADDR | SPI_TRANS_VARIABLE_DUMMY;
-      tr.command_bits = 0; tr.address_bits = 0; tr.dummy_bits = 0;
-    }
-    tr.base.tx_buffer = gBounce; tr.base.length = (uint32_t)lines * RGB_WIDTH * 8;   // 8 bits/px
-    spi_device_polling_transmit(gAmoSpi, (spi_transaction_t *)&tr);
+    gAmo.ramWrite(gBounce, (uint32_t)lines * RGB_WIDTH, first);   // 1 byte/px RGB332
+    first = false;
   }
-  amoCS(false);
+  gAmo.ramEnd();
   gPushDecUs = decUs;
 }
 
@@ -299,11 +168,13 @@ static void packrleMicrobench() {
 
 void combinedDisplayInit() {
   delay(1500);
-  bool ok = amoBegin();
+  bool ok = gAmo.begin(SPI3_HOST, AMO_PINS, AMO_QSPI_HZ, (AMO_SEND_BUF * 16) + 8,
+                       /*madctl*/ 0x00, /*offX*/ 16, /*offY*/ 0, (uint8_t)AMOLED_BRIGHTNESS);
   USBSerial.printf("AMOLED(T4-S3): RM690B0 QSPI init -> %s, %dx%d portrait RGB332, CPU %d MHz\n",
                    ok ? "OK" : "FAILED", RGB_WIDTH, RGB_HEIGHT, getCpuFrequencyMhz());
-  sy6970DisableWatchdog();
-  sy6970EnableBatteryADC();                  // turn on the PMIC battery-voltage ADC (read in sensorTask)
+  if (!gPmic.disableWatchdog())              // else the panel rail resets every ~40 s
+    USBSerial.println("AMOLED: SY6970 not found @0x6A");
+  gPmic.enableBatteryADC();                  // PMIC battery-voltage ADC (read in sensorTask)
 
   amoRebuildPalette();                       // index -> RGB332 (top 3R,3G,2B of the RGB565 palette)
 
@@ -314,23 +185,14 @@ void combinedDisplayInit() {
 
   static MyCanvas8 pfd(RGB_WIDTH, PFD_REGION_H, false);
   static MyCanvas8 nd(RGB_WIDTH, ND_CANVAS_H, false);
-  // The PFD draw is MEMORY-bound (measured: 35ms internal vs 67ms PSRAM), so it gets
-  // the fast internal SRAM. The ND draw is COMPUTE-bound (~same speed either way) -> PSRAM.
-  // PFD canvas -> internal SRAM: the PFD draw is MEMORY-bound (measured 39ms internal vs 59ms
-  // PSRAM) so the fast RAM matters. ND canvas -> PSRAM: the ND draw is COMPUTE-bound (measured
-  // 37ms IDENTICAL in internal vs PSRAM — it's map math/Bresenham, not pixel writes), so SRAM
-  // would give it no speedup, and only one large contiguous internal block exists anyway.
-  // PFD canvas -> 4-bit PACKED in INTERNAL SRAM. Packing halves it (~74 KB), so it fits fast
-  // internal SRAM even with the WiFi AP + both Remote ID receivers running (the 8-bit 148 KB
-  // version did NOT, and spilled to PSRAM -> PFD draw 39->59 ms + PSRAM contention). The
-  // attitude sampler + all the draw primitives have a packed4 path. Falls back to PSRAM only if
-  // the (now small) internal alloc somehow fails.
+  // PFD canvas: 4-bit packed dual-mode in INTERNAL SRAM. Packing halves it (~74 KB) so
+  // it fits fast internal RAM even with the WiFi AP + both Remote ID receivers running —
+  // the PFD draw is MEMORY-bound (measured 39 ms internal vs 59 ms PSRAM), so this
+  // placement is worth ~half the frame. Dual-mode keeps the tape/sky rows in run form
+  // (near-free encode); the attitude band is flattened by the sampler each frame.
   pfd.packed4 = true;
-  pfd.dualMode = true;                     // tape/sky rows stay run-form -> near-free encode
+  pfd.dualMode = true;
   size_t pfdBytes = MyCanvas8::bufBytes(RGB_WIDTH, PFD_REGION_H, /*p4=*/true);
-  // ALWAYS internal SRAM. 4-bit packing halves the PFD to ~74 KB, so it now coexists with the
-  // always-on WiFi (~44 KB) + BLE (~68 KB) — the old 8-bit 148 KB canvas could NOT, which is why
-  // it used to spill to PSRAM (and cost ~half the fps). PSRAM only as a safety fallback.
   uint8_t *pfdBuf = (uint8_t *)heap_caps_malloc(pfdBytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   if (!pfdBuf) pfdBuf = (uint8_t *)heap_caps_malloc(pfdBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   pfd.useBuffer(pfdBuf);
@@ -351,7 +213,7 @@ void combinedDisplayInit() {
   gLineLen[0] = (uint16_t *)heap_caps_malloc(RGB_HEIGHT * sizeof(uint16_t), MALLOC_CAP_INTERNAL);
   gLineLen[1] = (uint16_t *)heap_caps_malloc(RGB_HEIGHT * sizeof(uint16_t), MALLOC_CAP_INTERNAL);
   gBounce  = (uint8_t *)heap_caps_malloc((size_t)AMO_PUSH_LPC * RGB_WIDTH, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  amoSetAddr(0, 0, RGB_WIDTH - 1, RGB_HEIGHT - 1);   // address window is constant -> set ONCE
+  gAmo.setAddrWindow(0, 0, RGB_WIDTH - 1, RGB_HEIGHT - 1);   // window is constant -> set ONCE
 #if PACKRLE_MICROBENCH
   packrleMicrobench();
 #endif

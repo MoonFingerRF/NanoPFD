@@ -940,17 +940,6 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
   // so the PFD suppresses its own bottom arc and reclaims that space.
   if (showCompass) drawHeadingArc(canvas, s);
   PFD_PROF(6, _pt);
-
-/*
-  float batt = batteryPercentage();
-  uint8_t batt_col = IGREEN;
-  if (batt < 0.5)
-    batt_col = IYELLOW;
-  if (batt < 0.2)
-    batt_col = IRED;
-  canvas->fillRect(width * 0.75, height * 0.95, width * 0.1 * batt, height * 0.04, batt_col);
-  canvas->drawRect(width * 0.75, height * 0.95, width * 0.1, height * 0.04, IGREY);
-*/
 }
 
 #if MAP_ENABLE

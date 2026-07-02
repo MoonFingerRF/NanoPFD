@@ -1,2 +1,2 @@
-// canonical copy lives at the repo root (promoted for firmware use)
-#include "../../PackRLE.h"
+// canonical copy lives at libs/packgfx/PackRLE.h
+#include "../../libs/packgfx/PackRLE.h"

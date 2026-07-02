@@ -424,6 +424,8 @@ MyCanvas8.h  RLE332.h  layout.h  State.h    rendering primitives + helpers
 chart_data.h            generated aeronautical chart data (per-LOD pyramid)
 chart_cull.h            flat per-LOD grid cull (cell → feature-index lookup)
 tools/build_chart_data.py    map data generator (OurAirports + Natural Earth + OSM)
+libs/                   reusable libraries (PackRLE codec, PackCanvas dual-mode canvas,
+                        RM690B0 QSPI driver, SY6970 PMIC) — see libs/README.md
 tools/svggen/           regenerates docs/*.svg by running the real renderer on the host
 tests/                  host unit tests (layout math, RLE codec)
 docs/                   the SVG illustrations in this README (generated, not hand-drawn)
