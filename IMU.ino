@@ -476,66 +476,6 @@ void updateIMU(state *s) {
   }
 }
 
-// Tilt-compensated magnetic heading.
-//
-// A raw atan2(mx, mz) compass is only correct when the unit is level: as soon
-// as it pitches or rolls, the magnetometer picks up the vertical component of
-// the field and the heading swings. We fix that by projecting the magnetometer
-// onto the true horizontal plane, which is defined by the gravity vector.
-//
-//   d  = unit gravity vector              (level -> (0, -1, 0))
-//   f  = device forward axis (z), projected onto the horizontal plane
-//   r  = f x d  -> a horizontal "right" axis perpendicular to f
-//   heading = atan2(mag . r, mag . f)
-//
-// Because f and r are built from the gravity vector, the result is independent
-// of pitch/roll. When level this reduces exactly to the old atan2(mx, mz).
-void updateHeading(state *s) {
-  // Heading is set by each source's own fusion: BNO -> ROTATION_VECTOR yaw,
-  // ICM -> DMP. The QMI has no magnetometer, so its heading simply holds (no
-  // stale-mag drift). This tilt-compensated mag compass is REFERENCE-ONLY: no
-  // source enables SH2_MAGNETIC_FIELD_CALIBRATED, so mx/my/mz are init-state
-  // constants and running the math below on them fed a bogus fixed ~180-degree
-  // heading to the ND whenever NO IMU was present (map rendered south-up while
-  // the heading box honestly said N/A). Hold the last-known heading instead.
-  // If this path is ever revived, the mag vector must first pass through the
-  // same mountTrim + gOriSwap/gOriFlip pipeline as the gravity vector.
-  (void)s;
-  return;
-#if 0   // reference tilt-compensated eCompass math (see banner comment above)
-  // Normalize the gravity ("down") vector.
-  float dx = s->gx, dy = s->gy, dz = s->gz;
-  float dn = sqrt(dx * dx + dy * dy + dz * dz);
-  if (dn > 0) { dx /= dn; dy /= dn; dz /= dn; }
-
-  // Forward axis = device z-hat with its vertical component removed.
-  float zd = dz;                       // z-hat . d
-  float fx = -zd * dx;
-  float fy = -zd * dy;
-  float fz = 1.0f - zd * dz;
-  float fn = sqrt(fx * fx + fy * fy + fz * fz);
-
-  float a;
-  if (fn < 1e-3f) {
-    // Nose pointing near-vertical: horizontal heading is undefined here, so
-    // fall back to the uncompensated reading rather than dividing by ~0.
-    a = 180.0f - atan2(s->mx, s->mz) * 180.0f / PI;
-  } else {
-    fx /= fn; fy /= fn; fz /= fn;
-
-    // Right axis = forward x down (already unit length, since f is perpendicular
-    // to the unit vector d).
-    float rx = fy * dz - fz * dy;
-    float ry = fz * dx - fx * dz;
-    float rz = fx * dy - fy * dx;
-
-    float north = s->mx * fx + s->my * fy + s->mz * fz;
-    float east  = s->mx * rx + s->my * ry + s->mz * rz;
-    a = 180.0f - atan2(east, north) * 180.0f / PI;
-  }
-
-  if (a < 0)      a += 360.0f;
-  if (a >= 360.0f) a -= 360.0f;
-  s->heading = a;
-#endif
-}
+// (The old tilt-compensated mag-compass reference implementation lived here; it was
+//  dead code — no source enables the mag report — and its frame handling was wrong.
+//  Heading comes from each IMU's fused quaternion via headingFromQuat(). See git history.)

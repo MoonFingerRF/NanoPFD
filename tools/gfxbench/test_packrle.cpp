@@ -32,12 +32,75 @@
 #include <cmath>
 #include <vector>
 
-#define MyCanvas8 RealCanvas8
-#include "MyCanvas8.h"                 // the REAL canvas (repo root via -I)
-#undef MyCanvas8
-#define NANO_SHADOW_NO_FONTS 1
-#include "nano_shadow/MyCanvas8.h"     // NanoCanvas (class MyCanvas8)
+#include "MyCanvas8.h"                 // PackCanvas (repo root via -I) — the ONE canvas
+using RealCanvas8 = MyCanvas8;         // legacy test name; flat-mode instances are the
+                                       // reference oracle for the dual-mode instances
 #include "PackRLE.h"
+
+// Historical 8-bit reference (the pre-unification BOARD_A canvas branch, verbatim):
+// the oracle PackCanvas's packed4==false delegate must match byte-for-byte, including
+// setRotation 0-3 fast paths and the rotation-matrix fallbacks.
+class Ref8 : public GFXcanvas8 {
+public:
+  Ref8(uint16_t w, uint16_t h, bool alloc = true) : GFXcanvas8(w, h, alloc) { setRotationMatrix(); }
+  float rotA, rotB, offX, offY;
+  bool  identity;
+  void setRotationMatrix(float angle = 0, float x = 0, float y = 0) {
+    rotA = cosf(angle); rotB = sinf(angle); offX = x; offY = y;
+    identity = (angle == 0.0f && x == 0.0f && y == 0.0f);
+  }
+  void drawPixel(int16_t x, int16_t y, uint16_t color) {
+    if (identity) {
+      if ((uint16_t)x >= (uint16_t)_width || (uint16_t)y >= (uint16_t)_height) return;
+      switch (rotation) {
+        case 1: { int16_t t = x; x = WIDTH - 1 - y; y = t; } break;
+        case 2: x = WIDTH - 1 - x; y = HEIGHT - 1 - y; break;
+        case 3: { int16_t t = x; x = y; y = HEIGHT - 1 - t; } break;
+      }
+      buffer[(int32_t)y * WIDTH + x] = (uint8_t)color;
+      return;
+    }
+    float x_ = x - offX, y_ = y - offY;
+    GFXcanvas8::drawPixel((int16_t)(rotA * x_ - rotB * y_ + offX),
+                          (int16_t)(rotA * y_ + rotB * x_ + offY), color);
+  }
+  void drawFastVLine(int16_t x, int16_t y, int16_t h, uint16_t color) {
+    if (identity) {
+      if (rotation == 0) {
+        if (h <= 0 || x < 0 || x >= WIDTH) return;
+        if (y < 0) { h += y; y = 0; }
+        if (y + h > HEIGHT) h = HEIGHT - y;
+        uint8_t *pp = buffer + (int32_t)y * WIDTH + x, c = (uint8_t)color;
+        for (int16_t i = 0; i < h; i++) { *pp = c; pp += WIDTH; }
+        return;
+      }
+      GFXcanvas8::drawFastVLine(x, y, h, color); return;
+    }
+    for (int16_t i = 0; i < h; i++) drawPixel(x, y + i, color);
+  }
+  void drawFastHLine(int16_t x, int16_t y, int16_t w, uint16_t color) {
+    if (identity) {
+      if (rotation == 0) {
+        if (w <= 0 || y < 0 || y >= HEIGHT) return;
+        if (x < 0) { w += x; x = 0; }
+        if (x + w > WIDTH) w = WIDTH - x;
+        if (w > 0) memset(buffer + (int32_t)y * WIDTH + x, (uint8_t)color, w);
+        return;
+      }
+      GFXcanvas8::drawFastHLine(x, y, w, color); return;
+    }
+    for (int16_t i = 0; i < w; i++) drawPixel(x + i, y, color);
+  }
+  void fastDrawPixel(int16_t x, int16_t y, uint16_t color) { GFXcanvas8::drawPixel(x, y, color); }
+  void putNib(int16_t x, int16_t y, uint8_t c) {
+    if ((uint16_t)x >= (uint16_t)WIDTH || (uint16_t)y >= (uint16_t)HEIGHT) return;
+    int32_t i = (int32_t)y * WIDTH + x;
+    uint8_t *pp = buffer + (i >> 1);
+    if (i & 1) *pp = (*pp & 0xF0) | (c & 0x0F);
+    else       *pp = (*pp & 0x0F) | ((c & 0x0F) << 4);
+  }
+  void useBuffer(uint8_t *b) { buffer = b; }
+};
 
 // ---- iteration counts (PRLE_QUICK = sanitizer build: same coverage, fewer iters)
 #ifdef PRLE_QUICK
@@ -253,9 +316,10 @@ struct Pair4 {                            // one packed4 real/nano canvas pair
     memset(rb, 0, (size_t)stride * h);
     memset(nb, 0, (size_t)stride * h);
     R = new RealCanvas8((uint16_t)w, (uint16_t)h, false); R->packed4 = true; R->useBuffer(rb);
-    R->dualMode = true;   // the REAL canvas is dual-mode now too — this fuzz is the
-                          // byte-equivalence oracle for its splice/explode policy
+    // R stays FLAT (dualMode off = the original packed4 paths): it is the byte-level
+    // oracle the dual-mode instance N must always match after flatten/encode.
     N = new MyCanvas8  ((uint16_t)w, (uint16_t)h, false); N->packed4 = true; N->useBuffer(nb);
+    N->dualMode = true;
   }
 };
 
@@ -320,9 +384,11 @@ static void testCanvas8bit() {           // packed4 == false must delegate ident
   const int W = 480, H = 640;
   static uint8_t rb[(size_t)W * H], nb[(size_t)W * H];
   memset(rb, 0, sizeof rb); memset(nb, 0, sizeof nb);
-  RealCanvas8 R(W, H, false); R.useBuffer(rb);           // packed4 defaults to false
-  MyCanvas8   N(W, H, false); N.useBuffer(nb);
+  Ref8      R(W, H, false); R.useBuffer(rb);             // the historical 8-bit branch
+  MyCanvas8 N(W, H, false); N.useBuffer(nb);             // packed4 defaults to false
   for (int f = 0; f < FRAMES8; f++) {
+    uint8_t rot = (uint8_t)(f & 3);                      // BOARD_A runs rot 2 (PFD) / 1 (ND)
+    R.setRotation(rot); N.setRotation(rot);
     if (rnd() % 8) { uint16_t c = (uint16_t)rndi(0, 14); R.fillScreen(c); N.fillScreen(c); }
     int nOps = rndi(0, 40);
     for (int i = 0; i < nOps; i++) {
@@ -331,15 +397,24 @@ static void testCanvas8bit() {           // packed4 == false must delegate ident
       applyOp(N, o);
     }
     CHECK(N.getBuffer() == nb, "8-bit getBuffer pointer");
-    CHECK(memcmp(rb, nb, sizeof rb) == 0, "8-bit delegate mismatch f=%d", f);
+    if (memcmp(rb, nb, sizeof rb) != 0) {
+      for (size_t i = 0; i < sizeof rb; i++)
+        if (rb[i] != nb[i]) {
+          printf("DIFF f=%d rot=%d at byte %zu (x=%zu y=%zu): ref=%d pack=%d\n",
+                 f, rot, i, i % W, i / W, rb[i], nb[i]);
+          break;
+        }
+      CHECK(false, "8-bit delegate mismatch f=%d rot=%d", f, rot);
+    }
   }
-  printf("  canvas equivalence (packed4=false delegate): %d frames on 480x640 OK\n", FRAMES8);
+  printf("  canvas equivalence (packed4=false delegate vs the historical 8-bit branch,\n"
+         "    rotations 0-3): %d frames on 480x640 OK\n", FRAMES8);
 }
 
 static void testCanvasMechanics() {      // direct spec-conformance checks (§3)
   const int W = 480, H = 32, S = PRLE_STRIDE(480);
   static uint8_t nb[S * H];
-  MyCanvas8 N(W, H, false); N.packed4 = true; N.useBuffer(nb);
+  MyCanvas8 N(W, H, false); N.packed4 = true; N.dualMode = true; N.useBuffer(nb);
   N.fillScreen(3);
   for (int y = 0; y < H; y++)
     CHECK(N.lineIsRuns(y) && N.lineRuns(y) == 1, "fillScreen -> 1 run per line (y=%d)", y);

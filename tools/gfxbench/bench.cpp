@@ -12,7 +12,7 @@
 //        pass-through so the encode cost is measured, not the palette).
 //    B — 4-bit flat: the real MyCanvas8 with packed4=true + PackRLE.h
 //        prle_encode_flat per line.
-//    C — dual-mode: the nano_shadow NanoCanvas (same class name MyCanvas8,
+//    C — dual-mode: the SAME root PackCanvas with dualMode enabled (was the
 //        selected purely by include path) + encodeFrame().
 //
 //  Workload: 180 frames sweeping heading 0→358° (the rotating map is the ND's
@@ -49,7 +49,7 @@
 
 #include "config.h"      // BOARD_C copy from build/cfg (via -I; see build.sh)
 #include "State.h"
-#include "MyCanvas8.h"   // real MyCanvas8 (A/B) or nano_shadow NanoCanvas (C),
+#include "MyCanvas8.h"   // PackCanvas for every mode (C flips .dualMode),
                          // selected purely by -I order — never by an #ifdef.
 #include "RLE332.h"      // mode A's per-line encoder (repo root, unmodified)
 
@@ -246,7 +246,7 @@ int main() {
   const char *modeName = "B — 4-bit packed draw (real MyCanvas8) + prle_encode_flat";
 #else
   const bool P4 = true;                        // dual-mode NanoCanvas
-  const char *modeName = "C — dual-mode NanoCanvas (nano_shadow) + encodeFrame";
+  const char *modeName = "C — dual-mode PackCanvas + encodeFrame";
 #endif
 
   const int W = RGB_WIDTH;
@@ -260,6 +260,10 @@ int main() {
   static MyCanvas8 nd (RGB_WIDTH, ND_CANVAS_H,  false);
   pfd.packed4 = P4;
   nd.packed4  = P4;
+#if MODE_ID == BM_C
+  pfd.dualMode = true;                         // mode C = the library's dual-mode paths
+  nd.dualMode  = true;
+#endif
   size_t pfdSz = MyCanvas8::bufBytes(RGB_WIDTH, PFD_REGION_H, P4);
   size_t ndSz  = MyCanvas8::bufBytes(RGB_WIDTH, ND_CANVAS_H,  P4);
   uint8_t *pfdBuf = new uint8_t[pfdSz];        // new[] is >= 16-byte aligned on macOS;

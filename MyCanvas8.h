@@ -4,9 +4,10 @@
 #include <Fonts/FreeSans9pt7b.h>
 #include <Fonts/FreeMono9pt7b.h>
 
-#if (BOARD_C || BOARD_D) && !defined(SVG_RENDER)
-// The single-panel boards draw on PackCanvas (libs/packgfx): an Adafruit_GFX palette
-// canvas that is 8-bit, 4-bit packed, or 4-bit DUAL-MODE per instance. All of the
+#ifndef SVG_RENDER
+// EVERY board draws on PackCanvas (libs/packgfx): an Adafruit_GFX palette canvas that
+// is 8-bit (with setRotation fast paths — the dual-SPI board runs its panels at
+// rotations 2 and 1), 4-bit packed, or 4-bit DUAL-MODE per instance. All of the
 // packing/RLE-fusion optimizations live in the library so every board (and future
 // board) inherits them; this header just binds the project's canvas name to it.
 #include "libs/packgfx/PackCanvas.h"
@@ -14,8 +15,8 @@ using MyCanvas8 = PackCanvas;
 
 #else
 // ---------------------------------------------------------------------------
-//  8-bit palette canvas — BOARD_A (dual SPI) and BOARD_D (AMOLED) + the host SVG
-//  generator. Unchanged from the original.
+//  8-bit palette canvas for the host SVG generator only (tools/svggen): it adds
+//  virtual circle/triangle hooks so the recorder can capture clean vector shapes.
 // ---------------------------------------------------------------------------
 class MyCanvas8 : public GFXcanvas8 {
 public:
@@ -114,4 +115,4 @@ public:
   virtual void fillTriangle(int16_t x0, int16_t y0, int16_t x1, int16_t y1, int16_t x2, int16_t y2, uint16_t c) { Adafruit_GFX::fillTriangle(x0, y0, x1, y1, x2, y2, c); }
 #endif
 };
-#endif  // BOARD_C dual-format vs 8-bit-only
+#endif  // PackCanvas vs the SVG-recorder canvas

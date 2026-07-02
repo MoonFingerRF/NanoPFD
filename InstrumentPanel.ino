@@ -292,7 +292,6 @@ void sensorTask(void *params) {
       lastSlow = now;
     }
     updateIMU(&gLocal);            // IMU as fast as it streams (FIFO drained each loop)
-    updateHeading(&gLocal);        // tilt-compensated compass heading
     flightLogTick(&gLocal);        // 10 Hz flight-log sample (self-throttled)
     setState(&gLocal);
     gSensCount++;                  // publish-rate counter (telemetry)
@@ -427,8 +426,18 @@ void ndTask(void *params) {
   int  cur         = 0;
   bool blitPending = false;
   unsigned long prevTime = millis();
+  uint32_t lastNdKey = 0;
+  bool     firstFrame = true;
   for (;;) {
     getState(&snap);
+    snap.heading = lrintf(snap.heading * 4.0f) * 0.25f;   // match ndFrameKey's quantum
+    // Skip the whole draw + SPI blit when the ND's inputs hash unchanged (the shared
+    // ndFrameKey, hardware-proven on the combined boards). The ST7789 keeps its GRAM,
+    // so a skipped frame simply leaves the panel showing the identical image.
+    uint32_t ndKey = ndFrameKey(&snap);
+    if (!firstFrame && ndKey == lastNdKey) { vTaskDelay(2); continue; }
+    firstFrame = false;
+    lastNdKey = ndKey;
     unsigned long t0 = micros();
     drawNavigationDisplay(gNdCanvas[cur], &snap);
     gNdDrawUs = micros() - t0;

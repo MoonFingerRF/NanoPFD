@@ -256,11 +256,13 @@ void combinedDisplayInit() {
   bool need4 = webConfigApMode() || gRidWifi;
 #endif
   pfd.packed4 = need4;
+  pfd.dualMode = need4;                                // run-form lines composite as fills
   // ND 4-bit too: halves the ND canvas (153->76KB PSRAM) AND the composite read + fillScreen
   // PSRAM traffic. The map's scattered drawPixel goes RMW (read-nibble), but that hits only the
   // ~20K feature pixels, far fewer than the 153K-pixel fillScreen+composite it saves -> net less
   // PSRAM bandwidth (the BOARD_C bottleneck). Gated on ND_PACKED4 so it's easy to A/B.
   nd.packed4  = need4 && ND_PACKED4;
+  nd.dualMode = nd.packed4;
   combineLutRebuild();                                  // 4-bit byte -> RGB565 combo LUT
   size_t pfdSz = MyCanvas8::bufBytes(RGB_WIDTH, PFD_REGION_H, need4);
   const char *pfdWhere = need4 ? "INTERNAL (4-bit, WiFi on)" : "INTERNAL (8-bit)";
@@ -313,6 +315,32 @@ static inline void compositeRegion4(uint16_t *fb, const uint8_t *packed, int npi
   if (npix & 1) fb[npix - 1] = color_index[packed[nb] >> 4];
 }
 
+// Composite canvas rows [cy0,cy1) -> framebuffer rows starting at fbRow0. Dual-mode
+// aware: a line still in RUN form composites as a handful of RGB565 fills (one
+// comboLUT pair per run — no canvas reads at all, and sky/mask rows become pure
+// 32-bit fills); FLAT lines take the packed byte-loop. NEVER calls getBuffer() —
+// that would flatten every run line and erase what dual-mode buys.
+static void compositeCanvasRows(uint16_t *fb0, MyCanvas8 *cv, int cy0, int cy1) {
+  for (int y = cy0; y < cy1; y++) {
+    uint16_t *frow = fb0 + (size_t)(y - cy0) * RGB_WIDTH;
+    const uint16_t *runs;
+    int nr = cv->lineRunList(y, &runs);
+    if (nr < 0) { compositeRegion4(frow, cv->lineBytes(y), RGB_WIDTH); continue; }
+    int x = 0;
+    for (int k = 0; k < nr; k++) {
+      uint8_t c  = (uint8_t)(runs[k] & 0x0F);
+      int     xe = (k + 1 < nr) ? (int)(runs[k + 1] >> 4) : RGB_WIDTH;
+      uint16_t px = color_index[c];
+      if ((x & 1) && x < xe) frow[x++] = px;         // odd lead pixel
+      uint32_t pair = gComboLUT[(c << 4) | c];
+      uint32_t *o32 = (uint32_t *)(frow + x);        // fb rows are 4-aligned; x is even
+      for (int t = (xe - x) >> 1; t > 0; t--) *o32++ = pair;
+      x += (xe - x) & ~1;
+      if (x < xe) frow[x++] = px;                    // odd tail pixel
+    }
+  }
+}
+
 // Composite ND canvas rows [r0,r1) -> framebuffer. Used to SPLIT the ND composite across both
 // cores (core0 the top half, core1 the bottom half) so the idle-after-PFD core1 helps drain the
 // PSRAM-write latency in parallel. Regions are disjoint -> no race. ND_SPLIT chosen on an even
@@ -321,11 +349,9 @@ static inline void compositeRegion4(uint16_t *fb, const uint8_t *packed, int npi
 // frame is gated by the ND draw + parallel-composite contention, not the split ratio).
 #define ND_SPLIT (ND_CANVAS_H / 2)
 static inline void compositeNdRange(int r0, int r1) {
-  int npix = RGB_WIDTH * (r1 - r0);
-  uint16_t *fb  = gRgb->getFramebuffer() + RGB_WIDTH * (ND_TOP + r0);
-  uint8_t  *buf = gCmbNd->getBuffer() + MyCanvas8::bufBytes(RGB_WIDTH, r0, gCmbNd->packed4);
-  if (gCmbNd->packed4) compositeRegion4(fb, buf, npix);
-  else                 compositeRegion8(fb, buf, npix);
+  uint16_t *fb = gRgb->getFramebuffer() + RGB_WIDTH * (ND_TOP + r0);
+  if (gCmbNd->packed4) { compositeCanvasRows(fb, gCmbNd, r0, r1); return; }
+  compositeRegion8(fb, gCmbNd->getBuffer() + (size_t)RGB_WIDTH * r0, RGB_WIDTH * (r1 - r0));
 }
 
 void ndDrawTask(void *params) {
@@ -339,7 +365,7 @@ void ndDrawTask(void *params) {
     compositeNdRange(0, ND_SPLIT);               // core0 composites the TOP half
 #else
     uint16_t *ndfb = gRgb->getFramebuffer() + RGB_WIDTH * ND_TOP;
-    if (gCmbNd->packed4) compositeRegion4(ndfb, gCmbNd->getBuffer(), RGB_WIDTH * ND_CANVAS_H);
+    if (gCmbNd->packed4) compositeCanvasRows(ndfb, gCmbNd, 0, ND_CANVAS_H);
     else                 compositeRegion8(ndfb, gCmbNd->getBuffer(), RGB_WIDTH * ND_CANVAS_H);
 #endif
     gNdDrawUs = tDraw - t0;            // ND draw (map+compass)
@@ -372,23 +398,36 @@ void combinedTask(void *params) {
 #endif
     if (gPaletteDirty) { combineLutRebuild(); gPaletteDirty = false; }   // config portal edited the palette
     getState(&gCmbSnap);
+    gCmbSnap.heading = lrintf(gCmbSnap.heading * 4.0f) * 0.25f;   // match ndFrameKey's quantum
+
+    // Skip the whole ND pass when its inputs hash unchanged (shared ndFrameKey; the
+    // hardware-proven BOARD_D logic). The LCD_CAM framebuffer persists, so a skipped
+    // frame simply leaves the ND rows as they are — no copy needed at all.
+    static uint32_t lastNdKey = 0;
+    static bool     firstFrame = true;
+    uint32_t ndKey = ndFrameKey(&gCmbSnap);
+    bool ndRedraw = firstFrame || (ndKey != lastNdKey);
+    firstFrame = false;
+    lastNdKey = ndKey;
 
     unsigned long t0 = micros();
-    xSemaphoreGive(gNdStart);   // core 0: draw ND + composite its region, in parallel
+    if (ndRedraw) xSemaphoreGive(gNdStart);   // core 0: draw ND + composite its region, in parallel
     drawHorizonDisplay(gCmbPfd, gCmbIncMap, &gCmbSnap, /*showCompass*/ false);
     unsigned long tPfd = micros();
 
     // Composite the PFD region on this core (core 0 handles the ND region). Only the top
     // ND_TOP rows are written; the ND owns the rest (its overlap covers the PFD's black bottom).
-    if (gCmbPfd->packed4) compositeRegion4(gRgb->getFramebuffer(), gCmbPfd->getBuffer(), RGB_WIDTH * ND_TOP);
+    if (gCmbPfd->packed4) compositeCanvasRows(gRgb->getFramebuffer(), gCmbPfd, 0, ND_TOP);
     else                  compositeRegion8(gRgb->getFramebuffer(), gCmbPfd->getBuffer(), RGB_WIDTH * ND_TOP);
     gPfdBlitUs = micros() - tPfd;             // PFD composite (LUT -> framebuffer)
 
+    if (ndRedraw) {
 #if ND_SPLIT_COMPOSITE
-    xSemaphoreTake(gNdDrawDone, portMAX_DELAY);   // wait until the ND DRAW is done...
-    compositeNdRange(ND_SPLIT, ND_CANVAS_H);      // ...then composite the ND BOTTOM half here (parallel)
+      xSemaphoreTake(gNdDrawDone, portMAX_DELAY);   // wait until the ND DRAW is done...
+      compositeNdRange(ND_SPLIT, ND_CANVAS_H);      // ...then composite the ND BOTTOM half here (parallel)
 #endif
-    xSemaphoreTake(gNdDone, portMAX_DELAY);   // ND draw + (core0's half of the) composite finished
+      xSemaphoreTake(gNdDone, portMAX_DELAY);   // ND draw + (core0's half of the) composite finished
+    }
     gRgb->flush();
     gPfdDrawUs = micros() - t0;
 

@@ -4,7 +4,7 @@
 #
 #    A — 8-bit MyCanvas8 draw + RLE332 rle332_encode_indexed   (today's BOARD_D)
 #    B — real MyCanvas8 packed4=true draw + prle_encode_flat   (4-bit flat)
-#    C — nano_shadow NanoCanvas draw + encodeFrame             (dual-mode)
+#    C — root PackCanvas with dualMode=true + encodeFrame      (dual-mode)
 #
 #  Same host recipe as tools/svggen (Arduino shim + Adafruit_GFX + the real
 #  instrument_drawer.ino) but WITHOUT -DSVG_RENDER, and with one fix svggen
@@ -16,14 +16,14 @@
 #  the patched config everywhere. (Nothing else in the bench's include closure
 #  quote-includes "config.h" from the repo root.)
 #
-#  Mode C swaps in tools/gfxbench/nano_shadow/MyCanvas8.h purely by putting its
+#  Mode C uses the same root canvas as B with .dualMode enabled (it used to swap
 #  -I FIRST (bench.cpp lives in tools/gfxbench, so its `#include "MyCanvas8.h"`
 #  is resolved by -I order; instrument_drawer.ino never includes it itself).
 #
 #  Usage:  tools/gfxbench/build.sh [A|B|C ...]      (default: A B C)
 #          GFX=<path-to-Adafruit_GFX_Library>  to override the library path.
 #  Each mode builds independently: a missing prerequisite (PackRLE.h /
-#  nano_shadow — written by a parallel step) or a compile error skips that
+#  missing dependency) or a compile error skips that
 #  mode with a warning instead of aborting the others.
 # ============================================================================
 set -euo pipefail
@@ -64,10 +64,8 @@ for M in "${MODES[@]}"; do
     A) IFLAGS=(-I"$CFG" -I"$ROOT" -I"$GFX" -I"$HERE") ;;
     B) IFLAGS=(-I"$CFG" -I"$ROOT" -I"$GFX" -I"$HERE")
        if [ ! -f "$HERE/PackRLE.h" ]; then echo "SKIP B: $HERE/PackRLE.h not written yet" >&2; continue; fi ;;
-    C) # nano_shadow FIRST so its MyCanvas8.h wins over cfg's copy + the root one
-       IFLAGS=(-I"$HERE/nano_shadow" -I"$CFG" -I"$ROOT" -I"$GFX" -I"$HERE")
+    C) IFLAGS=(-I"$CFG" -I"$ROOT" -I"$GFX" -I"$HERE")
        if [ ! -f "$HERE/PackRLE.h" ];               then echo "SKIP C: $HERE/PackRLE.h not written yet" >&2; continue; fi
-       if [ ! -f "$HERE/nano_shadow/MyCanvas8.h" ]; then echo "SKIP C: $HERE/nano_shadow/MyCanvas8.h not written yet" >&2; continue; fi ;;
     *) echo "SKIP unknown mode '$M' (use A, B, C)" >&2; continue ;;
   esac
   echo "== building bench_$M ==" >&2

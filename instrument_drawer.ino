@@ -1693,6 +1693,48 @@ static void drawFlightPlan(MyCanvas8 *canvas, int cx, int cy, int rad,
 // Render the Navigation Display (rotating compass card / HSI) into `canvas`.
 // Heading is the tilt-compensated value computed in updateHeading() (IMU.ino),
 // so the card stays accurate when the unit is pitched or rolled.
+// ---- ND change detection (shared by every combined board's render loop) -------
+// The ND redraws only when an input that changes its PIXELS changes. Heading is
+// quantized to 0.25 deg — sub-pixel at the ~240 px compass rim — and positions to
+// ~0.3 m (sub-pixel at the deepest zoom), so a quiescent bench/cruise frame hashes
+// identically and the whole core-0 draw+encode is skipped (the previous encoded rows
+// are reused; the palette is applied at push decode, so palette edits never need a
+// redraw). Any real motion changes the key and the ND renders exactly as before.
+uint32_t fplanRev();
+float readBatteryVoltage();
+static inline void ndkey__mix(uint32_t &h, uint32_t v) { h ^= v; h *= 16777619u; }
+uint32_t ndFrameKey(const state *s) {
+  uint32_t h = 2166136261u;
+  ndkey__mix(h, (uint32_t)lrintf(s->heading * 4.0f));
+  ndkey__mix(h, (uint32_t)lrintf(s->last_lat * 4e5f));
+  ndkey__mix(h, (uint32_t)lrintf(s->last_lon * 4e5f));
+  ndkey__mix(h, (uint32_t)((s->GPS ? 1 : 0) | (s->has_pos ? 2 : 0) | (s->IMU ? 4 : 0)));
+  ndkey__mix(h, (uint32_t)s->sats);
+  ndkey__mix(h, (uint32_t)lrintf(s->ground_track * 4.0f));
+  ndkey__mix(h, (uint32_t)lrintf(s->ground_speed * 4.0f));
+  ndkey__mix(h, (uint32_t)lrintf(s->home_lat * 4e5f));
+  ndkey__mix(h, (uint32_t)lrintf(s->home_lon * 4e5f));
+  ndkey__mix(h, (uint32_t)s->n_rid);
+  ndkey__mix(h, (uint32_t)s->n_rid_seen);
+  for (int i = 0; i < s->n_rid && i < RID_MAX; i++) {
+    ndkey__mix(h, (uint32_t)lrintf(s->rid[i].lat * 4e5f));
+    ndkey__mix(h, (uint32_t)lrintf(s->rid[i].lon * 4e5f));
+    ndkey__mix(h, (uint32_t)s->rid[i].alt_ft);
+  }
+  ndkey__mix(h, (uint32_t)gMapRangeM);
+  ndkey__mix(h, (uint32_t)gMapLod);
+  if (gMapFieldActive) {
+    ndkey__mix(h, (uint32_t)lrintf(gMapFieldLat * 4e5f) ^ 0x9e3779b9u);
+    ndkey__mix(h, (uint32_t)lrintf(gMapFieldLon * 4e5f));
+  }
+  ndkey__mix(h, fplanRev());
+  // Key EXACTLY what the corner renders, at its own resolution: the "%.2fV" text (red
+  // below 3.1 V). SoC buckets were coarser than the text and left it stale during skips.
+  ndkey__mix(h, (uint32_t)lrintf(readBatteryVoltage() * 100.0f));
+  return h;
+}
+
+
 #if BOARD_D && !defined(SVG_RENDER)
 volatile unsigned long gProfNd[6];   // PROF: fill / chart / rose / hdgbox+rings / overlays / corner us
 #define ND_PROF(slot, t) do { unsigned long _n = micros(); gProfNd[slot] = _n - (t); (t) = _n; } while (0)

@@ -69,8 +69,7 @@ public:
                                            // busy rows demote on their first pixel anyway
   static constexpr int NANO_MAX_W = 1024;  // stack render temp = PRLE_STRIDE(1024) = 512 B
 
-  PackCanvas(uint16_t w, uint16_t h, bool allocate_buffer = false) : GFXcanvas8(w, h, false) {
-    (void)allocate_buffer;     // these canvases always use an external buffer (useBuffer)
+  PackCanvas(uint16_t w, uint16_t h, bool allocate_buffer = true) : GFXcanvas8(w, h, allocate_buffer) {
     setRotationMatrix();
     lineStride = (uint16_t)PRLE_STRIDE(w);
     effCap = (int)(lineStride / 2);        // never more entries than the slot holds
@@ -102,15 +101,36 @@ public:
     else       *p = (*p & 0x0F) | ((c & 0x0F) << 4);
   }
 
-  void drawPixel(int16_t x, int16_t y, uint16_t color) {
-    if (!identity) {                                          // ND compass rotation matrix
-      float x_ = x - offX, y_ = y - offY;
-      x = (int16_t)(rotA * x_ - rotB * y_ + offX);
-      y = (int16_t)(rotA * y_ + rotB * x_ + offY);
+  // Logical -> native coords for the 8-bit paths (setRotation support: BOARD_A runs
+  // its two panels at rotations 2 and 1). Packed canvases are native/rot-0 by contract.
+  inline void rot8(int16_t &x, int16_t &y) {
+    switch (rotation) {
+      case 1: { int16_t t = x; x = WIDTH - 1 - y; y = t; } break;
+      case 2: x = WIDTH - 1 - x; y = HEIGHT - 1 - y; break;
+      case 3: { int16_t t = x; x = y; y = HEIGHT - 1 - t; } break;
     }
-    if ((uint16_t)x >= (uint16_t)WIDTH || (uint16_t)y >= (uint16_t)HEIGHT) return;
-    if (packed4) pix4(x, y, (uint8_t)color);
-    else buffer[(int32_t)y * WIDTH + x] = (uint8_t)color;
+  }
+  void drawPixel(int16_t x, int16_t y, uint16_t color) {
+    if (!identity) {                                          // compass rotation matrix
+      float x_ = x - offX, y_ = y - offY;
+      int16_t tx = (int16_t)(rotA * x_ - rotB * y_ + offX);
+      int16_t ty = (int16_t)(rotA * y_ + rotB * x_ + offY);
+      if (packed4) {                                          // packed = native coords
+        if ((uint16_t)tx >= (uint16_t)WIDTH || (uint16_t)ty >= (uint16_t)HEIGHT) return;
+        pix4(tx, ty, (uint8_t)color);
+      } else {
+        GFXcanvas8::drawPixel(tx, ty, color);                 // rotation-aware base
+      }
+      return;
+    }
+    if (packed4) {
+      if ((uint16_t)x >= (uint16_t)WIDTH || (uint16_t)y >= (uint16_t)HEIGHT) return;
+      pix4(x, y, (uint8_t)color);
+      return;
+    }
+    if ((uint16_t)x >= (uint16_t)_width || (uint16_t)y >= (uint16_t)_height) return;
+    rot8(x, y);
+    buffer[(int32_t)y * WIDTH + x] = (uint8_t)color;
   }
   void fastDrawPixel(int16_t x, int16_t y, uint16_t color) {
     if (packed4) putNib(x, y, (uint8_t)color);
@@ -121,9 +141,14 @@ public:
   // every glyph pixel. Falls back to drawPixel() for the rotated ND labels.
   void writePixel(int16_t x, int16_t y, uint16_t color) {
     if (identity) {
-      if ((uint16_t)x >= (uint16_t)WIDTH || (uint16_t)y >= (uint16_t)HEIGHT) return;
-      if (packed4) pix4(x, y, (uint8_t)color);
-      else buffer[(int32_t)y * WIDTH + x] = (uint8_t)color;
+      if (packed4) {
+        if ((uint16_t)x >= (uint16_t)WIDTH || (uint16_t)y >= (uint16_t)HEIGHT) return;
+        pix4(x, y, (uint8_t)color);
+        return;
+      }
+      if ((uint16_t)x >= (uint16_t)_width || (uint16_t)y >= (uint16_t)_height) return;
+      rot8(x, y);
+      buffer[(int32_t)y * WIDTH + x] = (uint8_t)color;
       return;
     }
     drawPixel(x, y, color);
@@ -131,6 +156,7 @@ public:
 
   void drawFastHLine(int16_t x, int16_t y, int16_t w, uint16_t color) {
     if (!identity) { for (int16_t i = 0; i < w; i++) drawPixel(x + i, y, color); return; }
+    if (!packed4 && rotation != 0) { GFXcanvas8::drawFastHLine(x, y, w, color); return; }
     if (w <= 0 || y < 0 || y >= HEIGHT) return;
     if (x < 0) { w += x; x = 0; }
     if (x + w > WIDTH) w = WIDTH - x;
@@ -147,6 +173,7 @@ public:
 
   void drawFastVLine(int16_t x, int16_t y, int16_t h, uint16_t color) {
     if (!identity) { for (int16_t i = 0; i < h; i++) drawPixel(x, y + i, color); return; }
+    if (!packed4 && rotation != 0) { GFXcanvas8::drawFastVLine(x, y, h, color); return; }
     if (h <= 0 || x < 0 || x >= WIDTH) return;
     if (y < 0) { h += y; y = 0; }
     if (y + h > HEIGHT) h = HEIGHT - y;
@@ -174,7 +201,10 @@ public:
   // lines (Adafruit's column order would cost w separate ops per line). This is also
   // what keeps big mask rects span-shaped for dual-mode.
   void fillRect(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t color) {
-    if (!identity) { Adafruit_GFX::fillRect(x, y, w, h, color); return; }
+    // Fast path only for the clean case; every quirk case (negative spans, active
+    // matrix) delegates to the base column-major chain so legacy sign-normalization
+    // semantics stay bit-exact with the historical canvases.
+    if (!identity || w <= 0 || h <= 0) { Adafruit_GFX::fillRect(x, y, w, h, color); return; }
     for (int16_t j = 0; j < h; j++) drawFastHLine(x, y + j, w, color);
   }
 
@@ -242,6 +272,17 @@ public:
   }
   bool lineIsRuns(int y) const { return packed4 && lineMode[y] == M_RUNS; }   // telemetry
   int  lineRuns(int y)   const { return (packed4 && lineMode[y] == M_RUNS) ? runCount[y] : 0; }
+  // Read-only line access for compositors/encoders that want to consume run-lists
+  // DIRECTLY (e.g. an RGB565 composite that fills each run once instead of doing a
+  // per-byte LUT walk). Returns the run count and points *e at the entries while the
+  // line is in RUNS form; -1 means FLAT — read lineBytes() instead. Only valid while
+  // no draw call is mutating the canvas (composite/encode run after the frame's draw).
+  int lineRunList(int y, const uint16_t **e) const {
+    if (!packed4 || lineMode[y] != M_RUNS) return -1;
+    *e = (const uint16_t *)(buffer + (size_t)y * lineStride);
+    return runCount[y];
+  }
+  const uint8_t *lineBytes(int y) const { return buffer + (size_t)y * lineStride; }
 
 private:
   enum { M_RUNS = 0, M_FLAT = 1 };

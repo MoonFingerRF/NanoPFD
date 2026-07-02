@@ -83,11 +83,13 @@ static void ubxHandlePVT(state *s) {
   s->sats = numSV;                           // valid even before a usable fix
   s->GPS  = ok;
 
-  // UTC time/date (NAV-PVT: valid@11 bit1=validTime bit2=fullyResolved; year@4 u2, m@6, d@7,
-  // h@8, min@9, s@10). Once the GPS has a resolved UTC, set the ESP32 system clock so the flight
-  // recorder can stamp samples with real wall-clock time. Re-sync periodically to correct drift.
+  // UTC time/date (NAV-PVT: valid@11 bit0=validDate bit1=validTime bit2=fullyResolved;
+  // year@4 u2, m@6, d@7, h@8, min@9, s@10). Once the GPS has a resolved UTC, set the ESP32
+  // system clock so the flight recorder can stamp samples with real wall-clock time.
+  // BOTH date and time must be valid (or fullyResolved): validTime alone can arrive with
+  // garbage DATE fields early in acquisition, which would stamp the log days/years off.
   uint8_t tvalid = ubxBuf[11];
-  if (tvalid & 0x06) {                       // validTime or fullyResolved
+  if ((tvalid & 0x03) == 0x03 || (tvalid & 0x04)) {   // (validDate AND validTime) or fullyResolved
     int yr = (int)((uint16_t)ubxBuf[4] | ((uint16_t)ubxBuf[5] << 8));
     if (yr >= 2020 && yr < 2100) {
       static uint32_t lastSync = 0;
