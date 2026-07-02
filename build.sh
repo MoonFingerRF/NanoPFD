@@ -21,6 +21,11 @@ set -e
 PORT="${1:-$(ls /dev/cu.usbmodem* 2>/dev/null | head -1)}"
 if [ -n "$NOFLASH" ]; then PORT=""; fi
 SKETCH="$(cd "$(dirname "$0")" && pwd)"
+
+# Regenerate the pre-gzipped config-portal page (webpage/cfg_page.html is the
+# source of truth; WebConfig.ino serves the generated array). Deterministic — the
+# header only changes when the HTML does.
+python3 "$SKETCH/tools/webpage/gzip_page.py"
 GFX=/tmp/Arduino_GFX_fixed
 SKB=/tmp/clean_sketchbook
 USERLIB="$HOME/Documents/Arduino/libraries"
