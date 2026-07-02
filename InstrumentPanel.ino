@@ -219,7 +219,8 @@ Arduino_GFX *makeDisplay2() {
   // ST7789V2 panel (same proven driver as the PFD). Offsets depend on the panel
   // size — see LCD2_* in config.h (set to match the actual display).
   return new Arduino_ST7789(bus, LCD2_RST, 0, true, LCD2_WIDTH, LCD2_HEIGHT,
-                            LCD2_COL_OFFSET, LCD2_ROW_OFFSET, 0, 0);
+                            LCD2_COL_OFFSET, LCD2_ROW_OFFSET,
+                            LCD2_COL_OFFSET2, LCD2_ROW_OFFSET2);   // rot 2/3 window anchor
 }
 #endif
 

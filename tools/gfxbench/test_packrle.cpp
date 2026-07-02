@@ -263,7 +263,16 @@ struct Op {                              // parameters drawn ONCE, applied to bo
 };
 static Op makeOp(int W, int H) {
   Op o{};
-  o.kind = rndi(0, 8);
+  o.kind = rndi(0, 9);
+  if (o.kind == 9) {                     // classic-font text (blitter-vs-stock oracle)
+    o.x = (int16_t)rndi(-12, W + 6);     // includes edge-clipped glyph starts
+    o.y = (int16_t)rndi(-12, H + 6);
+    o.w = (int16_t)rndi(1, 2);           // text size (textScale = 1 in the tests)
+    o.col = (uint16_t)rndi(0, 14);
+    int n = rndi(1, 6);
+    for (int t = 0; t < n; t++) o.pts.push_back((int16_t)rndi(32, 255));
+    return o;
+  }
   o.x = (int16_t)rndi(-40, W + 40);
   o.y = (int16_t)rndi(-40, H + 40);
   o.w = (int16_t)rndi(-5, 200);
@@ -303,6 +312,14 @@ template <class C> static void applyOp(C &c, const Op &o) {
       c.setRotationMatrix();                                // back to identity
       break;
     case 8: c.drawLine(o.x, o.y, (int16_t)(o.x + o.w), (int16_t)(o.y + o.h), o.col); break;   // base GFX -> writePixel
+    case 9:                                                 // classic-font text via print()
+      c.setFont();
+      c.setTextSize((uint8_t)o.w);
+      c.setTextColor(o.col);                                // transparent bg (fg == bg)
+      c.setTextWrap(false);                                 // same placement on both paths
+      c.setCursor(o.x, o.y);
+      for (size_t i = 0; i < o.pts.size(); i++) c.write((uint8_t)o.pts[i]);
+      break;
   }
 }
 
@@ -316,8 +333,10 @@ struct Pair4 {                            // one packed4 real/nano canvas pair
     memset(rb, 0, (size_t)stride * h);
     memset(nb, 0, (size_t)stride * h);
     R = new RealCanvas8((uint16_t)w, (uint16_t)h, false); R->packed4 = true; R->useBuffer(rb);
-    // R stays FLAT (dualMode off = the original packed4 paths): it is the byte-level
-    // oracle the dual-mode instance N must always match after flatten/encode.
+    // R stays FLAT (dualMode off = the original packed4 paths) and renders text via
+    // the STOCK Adafruit chain (fastText off): it is the byte-level oracle the
+    // dual-mode instance N — including its dual-parity text blitter — must match.
+    R->fastText = false;
     N = new MyCanvas8  ((uint16_t)w, (uint16_t)h, false); N->packed4 = true; N->useBuffer(nb);
     N->dualMode = true;
   }

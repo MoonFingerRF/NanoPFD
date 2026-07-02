@@ -1400,6 +1400,11 @@ static void drawChart(MyCanvas8 *canvas, int cx, int cy, int rad,
   // the code + radio stacks. At the 10 km tier every other vertex is dropped at
   // extract time (streets are 1-2 px squiggles there).
   if (rangeM <= 10000) {
+#ifndef MALLOC_CAP_SPIRAM                         // host builds (svggen/gfxbench shims)
+#define MALLOC_CAP_SPIRAM 0
+#define MALLOC_CAP_8BIT   0
+#define heap_caps_malloc(sz, caps) malloc(sz)
+#endif
     static float   *medSeg = nullptr;             // vertex la,lo pairs, polyline runs (PSRAM)
     static uint16_t *medCnt = nullptr;             // vertices per cached polyline run
     static int      medN = 0, medRuns = 0, medRange = -1;

@@ -233,14 +233,23 @@ static state gCmbSnap;
 // ND change detection is shared render-loop logic: ndFrameKey() lives in
 // instrument_drawer.ino so every combined board skips identical frames identically.
 
+// The ND encode is SPLIT across the cores: core 0 (this task) encodes the bottom
+// half right after drawing while core 1 — which otherwise idles waiting on gNdDone
+// during heavy map frames — encodes the top half after it finishes the PFD. The two
+// halves write disjoint gComp rows and the canvas is read-only during encode.
+static SemaphoreHandle_t gNdDrawn = nullptr;   // ND draw finished -> core1 may encode its half
+#define ND_ENC_SPLIT (ND_CANVAS_H / 2)
+
 void ndDrawTask(void *params) {
   for (;;) {
     xSemaphoreTake(gNdStart, portMAX_DELAY);
     unsigned long t0 = micros();
     drawNavigationDisplay(gCmbNd, &gCmbSnap);
     unsigned long t1 = micros();
-    gCmbNd->encodeFrame(gComp[gDrawBuf] + (size_t)ND_TOP * AMO_SLOT,
-                        gLineLen[gDrawBuf] + ND_TOP, AMO_SLOT, 0, ND_CANVAS_H);
+    xSemaphoreGive(gNdDrawn);           // release core1 to encode the TOP half
+    gCmbNd->encodeFrame(gComp[gDrawBuf] + (size_t)(ND_TOP + ND_ENC_SPLIT) * AMO_SLOT,
+                        gLineLen[gDrawBuf] + ND_TOP + ND_ENC_SPLIT, AMO_SLOT,
+                        ND_ENC_SPLIT, ND_CANVAS_H);
     gNdDrawUs = micros() - t0;
     gNdBlitUs = t1 - t0;                // telemetry "nd_blit=": ND draw-ONLY (encode = nd_draw - nd_blit)
     xSemaphoreGive(gNdDone);
@@ -251,6 +260,7 @@ void combinedTask(void *params) {
   init_state(&gCmbSnap);
   gNdStart = xSemaphoreCreateBinary();
   gNdDone  = xSemaphoreCreateBinary();
+  gNdDrawn = xSemaphoreCreateBinary();
   xTaskCreatePinnedToCore(ndDrawTask, "ndDraw", STACK_ND, NULL, PRIO_ND, NULL, CORE_SENSORS);
   int  cur = 0; bool pending = false;
   unsigned long prevTime = millis();
@@ -294,6 +304,9 @@ void combinedTask(void *params) {
     unsigned long tDraw = micros();
 
     if (ndRedraw) {
+      xSemaphoreTake(gNdDrawn, portMAX_DELAY);   // ND drawn: encode its TOP half here
+      gCmbNd->encodeFrame(gComp[cur] + (size_t)ND_TOP * AMO_SLOT,
+                          gLineLen[cur] + ND_TOP, AMO_SLOT, 0, ND_ENC_SPLIT);
       xSemaphoreTake(gNdDone, portMAX_DELAY);
       ndStale[1 - cur] = 1;                  // the other buffer's ND rows are now old
       ndStale[cur]     = 0;

@@ -21,6 +21,7 @@
 #pragma once
 #include <Adafruit_GFX.h>
 #include "PackRLE.h"
+#include "PackFont5x7.h"
 
 // ============================================================================
 //  PackCanvas: a palette canvas that is EITHER 8-bit (1 px/byte)
@@ -233,6 +234,36 @@ public:
     buffer = b;
     if (lineMode) memset(lineMode, M_FLAT, HEIGHT);   // raw contents unknown -> trust as flat
   }
+
+  // ---- dual-parity classic-font text blitter ---------------------------------
+  // Classic-font glyphs normally render one PIXEL at a time (a nibble read-modify-
+  // write each, or an s x s fillRect per lit bit at size > 1). This override renders
+  // a glyph ROW at a time: a parity-aligned nibble MASK for the row is built on the
+  // fly (~20 ops) and whole bytes are blitted with mask-RMW — dst = (dst & ~m) |
+  // (color & m) — which is ~4-5x fewer operations per glyph and needs no pre-baked
+  // tables. Handles any x parity (that is the "dual font" trick: the mask is built
+  // at the glyph's actual nibble offset), any size 1..4, edge clipping, and the
+  // dual-mode contract (the glyph's rows are flattened once, up front).
+  // Fast path conditions: classic font, packed4, identity (no rotation matrix),
+  // transparent background (textcolor == textbgcolor), square size. Everything else
+  // falls back to the stock Adafruit chain. `fastText=false` forces the fallback —
+  // the fuzz suite uses it to prove the two paths render byte-identically.
+  bool fastText = true;
+  size_t write(uint8_t ch) {
+    if (!fastText || gfxFont || !packed4 || !identity ||
+        textcolor != textbgcolor || textsize_x != textsize_y ||
+        textsize_x < 1 || textsize_x > 4)
+      return Adafruit_GFX::write(ch);
+    if (ch == '\n') { cursor_x = 0; cursor_y += textsize_y * 8; return 1; }
+    if (ch == '\r') return 1;
+    uint8_t s = textsize_x;
+    if (wrap && (cursor_x + 6 * s) > _width) { cursor_x = 0; cursor_y += 8 * s; }
+    unsigned char c = (unsigned char)ch;
+    if (!_cp437 && c >= 176) c++;              // the classic-font remap Adafruit applies
+    drawCharFast(cursor_x, cursor_y, c, (uint8_t)(textcolor & 0x0F), s);
+    cursor_x += 6 * s;
+    return 1;
+  }
   uint8_t textScale = 1;
   void setTextSize(uint8_t s) { GFXcanvas8::setTextSize((uint8_t)(s * textScale)); }
 
@@ -286,6 +317,47 @@ public:
 
 private:
   enum { M_RUNS = 0, M_FLAT = 1 };
+
+  // One classic-font glyph, row-at-a-time mask blit (see write() above). Callers
+  // guarantee: packed4, identity, transparent bg, 1 <= s <= 4.
+  void drawCharFast(int16_t x, int16_t y, unsigned char c, uint8_t col, uint8_t s) {
+    if (x >= WIDTH || y >= HEIGHT || x + 5 * s <= 0 || y + 8 * s <= 0) return;
+    flatten(y < 0 ? 0 : y, y + 8 * s);         // dual-mode: glyph rows go flat once
+    uint8_t colbits[5];
+    for (int i = 0; i < 5; i++) colbits[i] = pgm_read_byte(&PACKFONT_5X7[(size_t)c * 5 + i]);
+    const uint8_t cc = (uint8_t)((col << 4) | col);
+    const int x0 = x & ~1;                     // mask is built from this byte boundary
+    const int off = x - x0;                    // 0 or 1 leading pad nibble
+    const int nn = off + 5 * s;                // mask nibbles
+    const int nb = (nn + 1) >> 1;              // mask bytes (<= 11 at s=4)
+    for (int j = 0; j < 8; j++) {              // glyph rows (bit j of each column byte)
+      uint8_t m[11];
+      memset(m, 0, (size_t)nb);
+      bool any = false;
+      for (int i = 0; i < 5; i++) {
+        if (!((colbits[i] >> j) & 1)) continue;
+        any = true;
+        int k = off + i * s;                   // s consecutive lit nibbles
+        for (int t = 0; t < s; t++, k++) m[k >> 1] |= (k & 1) ? 0x0F : 0xF0;
+      }
+      if (!any) continue;
+      for (int r = 0; r < s; r++) {            // the row repeats s times at size s
+        int yy = y + j * s + r;
+        if ((uint16_t)yy >= (uint16_t)HEIGHT) continue;
+        uint8_t *row = slot(yy) + (x0 >> 1);
+        for (int b = 0; b < nb; b++) {
+          uint8_t mb = m[b];
+          if (!mb) continue;
+          int px = x0 + 2 * b;                 // even by construction
+          if (px + 1 < 0 || px >= WIDTH) continue;
+          if (px + 1 >= WIDTH) mb &= 0xF0;     // odd pixel past the right edge
+          if (px < 0)          mb &= 0x0F;     // even pixel past the left edge
+          if (!mb) continue;
+          row[b] = (uint8_t)((row[b] & ~mb) | (cc & mb));
+        }
+      }
+    }
+  }
   static constexpr int STICKY_DECAY = 128;  // frames between sticky-flat re-probes
   uint8_t  *lineMode   = nullptr;          // per-line mode
   uint16_t *runCount   = nullptr;          // valid while mode == M_RUNS

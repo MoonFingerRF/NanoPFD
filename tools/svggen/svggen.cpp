@@ -21,7 +21,9 @@
 // Palette — must match color_index[] in InstrumentPanel.ino (RGB565 per index).
 uint16_t color_index[NUM_COLORS] = {
   0x0000, 0x001F, 0xF800, 0x07E0, 0x07FF, 0xF81F,
-  0xFFE0, 0xFFFF, 0x055F, 0xD421, 0xAD55, 0x4208, 0xFD20
+  0xFFE0, 0xFFFF, 0x055F, 0xD421, 0xAD55, 0x4208, 0xFD20,
+  0x000C,   // IDBLUE — was missing: water bodies rendered black in the doc SVGs
+  0x2104    // IMROAD — was missing: medium roads rendered black in the doc SVGs
 };
 
 // --- minimal PNG (RGBA) + base64, for embedding the attitude as a smooth raster ---
@@ -289,6 +291,8 @@ volatile float   gBaroInHg       = 29.92f;
 volatile float   gVsiFs   = VSI_FULL_SCALE, gGmeterFs = GMETER_FS;
 volatile uint8_t gUnitAsi = UNIT_ASI_DEF, gUnitGs = UNIT_GS_DEF, gUnitAlt = UNIT_ALT_DEF;
 volatile float   gV1 = V1_DEF, gVr = VR_DEF, gVStall = VSTALL_DEF, gVCaut = VCAUT_DEF, gVMax = VMAX_DEF;
+
+uint32_t fplanRev() { return 0; }   // ndFrameKey (shared ND-skip logic) links against it
 
 #include "instrument_drawer.ino"
 #undef p     // the drawer's '#define p 3.1415926' must not leak into our code below

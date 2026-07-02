@@ -112,10 +112,19 @@
 #define LCD2_HEIGHT   280
 #define LCD2_COL_OFFSET 0
 #define LCD2_ROW_OFFSET 20    // 240x280 panel offset in the 240x320 GRAM (matches the PFD)
-#define SCREEN2_WIDTH   280
-#define SCREEN2_HEIGHT  240
-#define ND_CANVAS_ROTATION 1   // 90deg CCW from the PFD's landscape (was 2); flip 1<->3 if backwards
-#define ND_TFT_ROTATION    1
+// Rotation-2/3 window anchor (Arduino_TFT uses offset2 for those): the 280 visible
+// rows sit 20 GRAM rows in from EITHER end of the 320-row GRAM -> (0, 20) again.
+#define LCD2_COL_OFFSET2 0
+#define LCD2_ROW_OFFSET2 (320 - LCD2_HEIGHT - LCD2_ROW_OFFSET)
+// The ND canvas runs ROTATION 0 (native portrait 240x280): every canvas fast path —
+// lines, fills, the text blitter — takes the unrotated route with zero rotation
+// checks on the hot loops. The PANEL absorbs the mounting instead: quarter-turns
+// compose additively, so the old canvas-rot1 + tft-rot1 glass image is exactly
+// reproduced by canvas-rot0 + tft-rot2.
+#define SCREEN2_WIDTH   240
+#define SCREEN2_HEIGHT  280
+#define ND_CANVAS_ROTATION 0
+#define ND_TFT_ROTATION    2
 
 // ---- Power management (soft power button) ----------------------------------
 // Left OFF for now so the firmware drives the minimum set of pins (the board
