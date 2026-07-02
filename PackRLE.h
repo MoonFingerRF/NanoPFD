@@ -89,6 +89,64 @@ static inline uint8_t prle__px(const uint8_t *flat, int i) {
   return (uint8_t)((i & 1) ? (b & 0x0F) : (b >> 4));
 }
 
+// Emit pixels [i, i+n) of a PACKED source as literals, block-wise. Literal nibbles are
+// the source nibbles VERBATIM (valid canvas content never holds 0xF), so once source
+// and stream are byte-aligned this is a memcpy — or a 1-nibble-shifted copy when their
+// parities differ (each token is 5 nibbles, so the stream flips parity per run). This
+// is what keeps noisy/dotted lines at RLE332's memcpy-literal speed. n literal nibbles
+// for n pixels — the <= 1 nibble/px bound is untouched.
+static inline void prle__wlitblk(prle__w *W, const uint8_t *flat, int i, int n) {
+  if ((i & 1) && n) { prle__wn(W, prle__px(flat, i)); i++; n--; }   // align the SOURCE
+  int nb = n >> 1;
+  if (nb) {
+    if (!(W->nn & 1)) {                                   // parities match: straight copy
+      memcpy(W->out + (W->nn >> 1), flat + (i >> 1), (size_t)nb);
+    } else {                                              // stream is odd: shifted copy
+      const uint8_t *s = flat + (i >> 1);
+      uint8_t *o = W->out + (W->nn >> 1);
+      uint8_t pend = W->pend;
+      for (int t = 0; t < nb; t++) { uint8_t b = s[t]; *o++ = (uint8_t)(pend | (b >> 4)); pend = (uint8_t)(b << 4); }
+      W->pend = pend;
+    }
+    W->nn += (size_t)nb * 2; i += nb * 2; n &= 1;
+  }
+  if (n) prle__wn(W, prle__px(flat, i));                  // final odd pixel
+}
+
+// Emit pixels [i, i+n) of an 8-BIT source as literals: after realigning the stream,
+// pack two source bytes per output byte in a tight loop (no per-nibble branches).
+static inline void prle__wlitblk8(prle__w *W, const uint8_t *idx, int i, int n) {
+  if ((W->nn & 1) && n) { prle__wn(W, (uint8_t)(idx[i] & 0x0F)); i++; n--; }   // align the STREAM
+  int nb = n >> 1;
+  uint8_t *o = W->out + (W->nn >> 1);
+  for (int t = 0; t < nb; t++)
+    o[t] = (uint8_t)(((idx[i + 2 * t] & 0x0F) << 4) | (idx[i + 2 * t + 1] & 0x0F));
+  W->nn += (size_t)nb * 2;
+  if (n & 1) prle__wn(W, (uint8_t)(idx[i + 2 * nb] & 0x0F));
+}
+
+// Maximal same-color run at pixel i of a packed line, with a cheap early-out for the
+// noise/dot case (runs of 1-2 skip the alignment/word machinery entirely).
+static inline int prle__runflat(const uint8_t *flat, int i, int w) {
+  uint8_t c = prle__px(flat, i);
+  int maxrun = w - i;
+  if (maxrun < 2 || prle__px(flat, i + 1) != c) return 1;
+  int run = 2;
+  if (run < maxrun && ((i + run) & 1) && prle__px(flat, i + run) == c) run++;
+  if (run < maxrun && !((i + run) & 1)) {                 // byte boundary and still matching
+    uint8_t cc = (uint8_t)((c << 4) | c);
+    int b = (i + run) >> 1;
+    while (run + 2 <= maxrun && ((uintptr_t)(flat + b) & 3u) && flat[b] == cc) { run += 2; b++; }
+    if (run + 2 <= maxrun && flat[b] == cc) {
+      uint32_t bc = (uint32_t)cc * 0x01010101u;
+      while (run + 8 <= maxrun && *(const prle_u32a *)(flat + b) == bc) { run += 8; b += 4; }
+      while (run + 2 <= maxrun && flat[b] == cc) { run += 2; b++; }
+    }
+    if (run < maxrun && prle__px(flat, i + run) == c) run++;   // half-matching tail byte
+  }
+  return run;
+}
+
 // ---- encode: FLAT packed4 line -> escape stream. Returns encoded bytes. ----
 // Run scan is word-at-a-time on the packed bytes: byte == (c<<4)|c is a 2-px solid.
 // Nibble-step to a byte boundary, byte-step to 4-alignment, then compare aligned
@@ -99,25 +157,18 @@ static inline size_t prle_encode_flat(const uint8_t *flat, int w, uint8_t *out) 
   prle__w W = { out, 0, 0 };
   int i = 0;
   while (i < w) {
-    uint8_t c = prle__px(flat, i);
-    int maxrun = w - i;                       // scan bound (also caps the token field)
-    int run = 1;
-    // nibble-step until the next pixel starts a fresh byte (at most one step)
-    while (run < maxrun && ((i + run) & 1) && prle__px(flat, i + run) == c) run++;
-    if (run < maxrun && !((i + run) & 1)) {   // at a byte boundary and still matching
-      uint8_t cc = (uint8_t)((c << 4) | c);
-      int b = (i + run) >> 1;
-      while (run + 2 <= maxrun && ((uintptr_t)(flat + b) & 3u) && flat[b] == cc) { run += 2; b++; }
-      if (run + 2 <= maxrun && flat[b] == cc) {
-        uint32_t bc = (uint32_t)cc * 0x01010101u;
-        while (run + 8 <= maxrun && *(const prle_u32a *)(flat + b) == bc) { run += 8; b += 4; }
-        while (run + 2 <= maxrun && flat[b] == cc) { run += 2; b++; }
-      }
-      // half-matching tail byte (high nibble only), or the final odd pixel of the line
-      if (run < maxrun && prle__px(flat, i + run) == c) run++;
+    int run = prle__runflat(flat, i, w);
+    if (run >= PRLE_MIN_RUN) { prle__emit(&W, prle__px(flat, i), run); i += run; continue; }
+    // Short stretch: gather the whole literal REGION (every following stretch < MIN_RUN)
+    // and emit it as one block copy instead of paying the finder+emit per 1-2 px stretch.
+    int j = i + run;
+    while (j < w) {
+      int r2 = prle__runflat(flat, j, w);
+      if (r2 >= PRLE_MIN_RUN) break;
+      j += r2;
     }
-    prle__emit(&W, c, run);
-    i += run;
+    prle__wlitblk(&W, flat, i, j - i);
+    i = j;
   }
   return prle__wend(&W);
 }
@@ -127,21 +178,33 @@ static inline size_t prle_encode_flat(const uint8_t *flat, int w, uint8_t *out) 
 // word-at-a-time on the index bytes (rle332_encode_indexed's proven pattern); emission
 // goes through the same prle__emit, so the stream format and the <= PRLE_STRIDE(w)
 // size bound are identical to the packed encoders. Indices are masked to 4 bits.
+static inline int prle__run8(const uint8_t *idx, int i, int w) {   // run finder, 8-bit source
+  uint8_t c = idx[i];
+  if (i + 1 >= w || idx[i + 1] != c) return 1;                     // noise early-out
+  const uint8_t *p = idx + i + 2, *end = idx + w;
+  while (p < end && ((uintptr_t)p & 3u) && *p == c) p++;           // byte-step to 4-align
+  if (p + 4 <= end && *p == c) {
+    uint32_t bc = (uint32_t)c * 0x01010101u;
+    while (p + 4 <= end && *(const prle_u32a *)p == bc) p += 4;    // aligned word compares
+  }
+  while (p < end && *p == c) p++;                                  // byte tail
+  return (int)(p - (idx + i));
+}
+
 static inline size_t prle_encode_idx8(const uint8_t *idx, int w, uint8_t *out) {
   prle__w W = { out, 0, 0 };
   int i = 0;
   while (i < w) {
-    uint8_t c = idx[i];
-    const uint8_t *p = idx + i + 1, *end = idx + w;
-    while (p < end && ((uintptr_t)p & 3u) && *p == c) p++;          // byte-step to 4-align
-    if (p + 4 <= end && *p == c) {
-      uint32_t bc = (uint32_t)c * 0x01010101u;
-      while (p + 4 <= end && *(const prle_u32a *)p == bc) p += 4;   // aligned word compares
+    int run = prle__run8(idx, i, w);
+    if (run >= PRLE_MIN_RUN) { prle__emit(&W, (uint8_t)(idx[i] & 0x0F), run); i += run; continue; }
+    int j = i + run;                          // literal region: block-pack it (see wlitblk8)
+    while (j < w) {
+      int r2 = prle__run8(idx, j, w);
+      if (r2 >= PRLE_MIN_RUN) break;
+      j += r2;
     }
-    while (p < end && *p == c) p++;                                 // byte tail
-    int run = (int)(p - (idx + i));
-    prle__emit(&W, (uint8_t)(c & 0x0F), run);
-    i += run;
+    prle__wlitblk8(&W, idx, i, j - i);
+    i = j;
   }
   return prle__wend(&W);
 }
@@ -245,10 +308,20 @@ static inline bool prle_decode_lut8p(const uint8_t *enc, size_t nb, int w, uint8
     uint8_t v = prle__rn(enc, k++);
     if (v != 0xF) { out[px++] = lut[v]; continue; }
     if (k + 4 > kmax) return false;
-    uint8_t c = prle__rn(enc, k++);
+    // token parse with whole-byte reads (k parity is known): [c][n2][n1][n0]
+    uint8_t c;
+    int n;
+    if (!(k & 1)) {                     // c starts a fresh byte: [c n2][n1 n0]
+      uint8_t b0 = enc[k >> 1], b1 = enc[(k >> 1) + 1];
+      c = (uint8_t)(b0 >> 4);
+      n = ((int)(b0 & 0x0F) << 8) | b1;
+    } else {                            // c is a low nibble: [. c][n2 n1][n0 .]
+      uint8_t b0 = enc[k >> 1], b1 = enc[(k >> 1) + 1], b2 = enc[(k >> 1) + 2];
+      c = (uint8_t)(b0 & 0x0F);
+      n = ((int)b1 << 4) | (b2 >> 4);
+    }
+    k += 4;
     if (c == 0xF) return false;
-    int n = ((int)prle__rn(enc, k) << 8) | ((int)prle__rn(enc, k + 1) << 4) | prle__rn(enc, k + 2);
-    k += 3;
     if (n == 0 || px + n > w) return false;
     memset(out + px, lut[c], (size_t)n);
     px += n;
