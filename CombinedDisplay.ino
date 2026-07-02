@@ -244,12 +244,11 @@ void combinedDisplayInit() {
 
   static MyCanvas8 pfd(RGB_WIDTH, PFD_REGION_H, false);
   static MyCanvas8 nd(RGB_WIDTH, ND_CANVAS_H, false);   // taller: extends ND_OVERLAP px up
-  // 4-bit packed canvases (2 px/byte, MyCanvas8.h) -> the PFD canvas is only ~84 KB now,
-  // so it fits internal SRAM even with the WiFi AP + BLE + WiFi RID all up. Keep it INTERNAL
-  // for full fps (the draw is memory-bound; PSRAM ~doubles it). ND stays in PSRAM.
-  // The PFD canvas is 4-bit ONLY when WiFi (the AP, or flight-mode WiFi RID) needs the
-  // internal SRAM; otherwise 8-bit for full speed. It's always INTERNAL. The ND is always
-  // 8-bit (its scattered-pixel map is slow when packed) and lives in PSRAM.
+  // Canvas format: 4-bit packed (2 px/byte) whenever WiFi needs the internal SRAM —
+  // the PFD canvas is then only ~84 KB, so it stays INTERNAL for full fps (the draw is
+  // memory-bound; PSRAM ~doubles it) even with the AP + BLE + WiFi RID all up. Without
+  // WiFi pressure it can run 8-bit (see CANVAS_FORCE_4BIT). The ND lives in PSRAM and
+  // follows the same choice via ND_PACKED4 (see below).
 #if CANVAS_FORCE_4BIT
   bool need4 = true;                                   // always 4-bit (frees 86KB internal for AP+BLE+WiFi)
 #else
@@ -396,19 +395,23 @@ void combinedTask(void *params) {
     vTaskDelay(200);
     continue;
 #endif
-    if (gPaletteDirty) { combineLutRebuild(); gPaletteDirty = false; }   // config portal edited the palette
+    // The palette is baked into the framebuffer at COMPOSITE time on this board, so a
+    // portal palette edit must force an ND recomposite — the skip would otherwise hold
+    // the ND's old colors indefinitely on a quiescent bench.
+    bool palEdit = gPaletteDirty;
+    if (palEdit) { combineLutRebuild(); gPaletteDirty = false; }
     getState(&gCmbSnap);
-    gCmbSnap.heading = lrintf(gCmbSnap.heading * 4.0f) * 0.25f;   // match ndFrameKey's quantum
 
-    // Skip the whole ND pass when its inputs hash unchanged (shared ndFrameKey; the
-    // hardware-proven BOARD_D logic). The LCD_CAM framebuffer persists, so a skipped
-    // frame simply leaves the ND rows as they are — no copy needed at all.
-    static uint32_t lastNdKey = 0;
-    static bool     firstFrame = true;
-    uint32_t ndKey = ndFrameKey(&gCmbSnap);
-    bool ndRedraw = firstFrame || (ndKey != lastNdKey);
-    firstFrame = false;
-    lastNdKey = ndKey;
+    // Skip the whole ND pass when its inputs hash unchanged (shared ndFrameChanged,
+    // which also quantizes the snapshot heading so drawn == keyed; the hardware-proven
+    // BOARD_D logic). The LCD_CAM framebuffer persists, so a skipped frame simply
+    // leaves the ND rows as they are — no copy needed at all.
+    bool ndRedraw = ndFrameChanged(&gCmbSnap) || palEdit;
+    if (ndRedraw) {                          // nd_fps telemetry = ND REDRAW rate (skips lower it)
+      static unsigned long lastNd = 0; unsigned long nn = millis();
+      if (lastNd && nn > lastNd) gNdFps = 0.9f * gNdFps + 0.1f * (1000.0f / (nn - lastNd));
+      lastNd = nn;
+    }
 
     unsigned long t0 = micros();
     if (ndRedraw) xSemaphoreGive(gNdStart);   // core 0: draw ND + composite its region, in parallel

@@ -119,7 +119,6 @@ static void ubxHandlePVT(state *s) {
       GPS_First_Fix   = true;
       s->home_lat     = s->lat;
       s->home_lon     = s->lon;
-      s->home_gps_alt = s->gps_alt;
     }
     saveLastPos(s);                                        // persist to NVS (throttled)
   }

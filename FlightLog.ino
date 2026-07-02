@@ -5,10 +5,10 @@
 //  10 Hz into a ring buffer holding the last 30 min (18000 samples) in PSRAM. Session
 //  peaks (top speed / airspeed / alt / g) are tracked separately and survive ring wrap.
 //
-//  The ring is persisted to a LittleFS file on the config-mode toggle (flightLogSave(),
-//  called just before the reboot in InstrumentPanel.ino) and reloaded at boot, so a
-//  flight recorded in flight mode can be reviewed on the web page after switching to
-//  config mode (the toggle reboots, which would otherwise clear the RAM ring).
+//  The ring is persisted to a LittleFS file before any firmware-initiated reboot
+//  (flightLogSave(), run from the portal Reboot path in InstrumentPanel.ino; the
+//  legacy mode-toggle path exists behind !ALWAYS_ON_MODE) and reloaded at boot, so
+//  a recorded flight survives a deliberate power cycle for later review.
 //
 //  The config portal (WebConfig.ino) reads it back: stats + a downsampled series for the
 //  plot, and the full 10 Hz data as a CSV download.
@@ -29,7 +29,9 @@ struct FlogSample { float gs, asi, alt, g; };    // 16 bytes/sample -> 288 KB ri
 
 static FlogSample       *gFlog     = nullptr;    // PSRAM ring
 static volatile uint32_t gFlogHead = 0;          // monotonic write count (newest = head-1)
-static bool              gFlogFsOk = false;
+static uint32_t          gFlogGen  = 0;          // log GENERATION nonce: new value per boot and
+static bool              gFlogFsOk = false;      // per reset, so the portal detects a replaced
+                                                 // log even after the head regrows past its cursor
 // Session peaks (since power-on / last reset), readable by the config portal.
 volatile float gFlogMaxGs = 0, gFlogMaxAsi = 0, gFlogMaxAlt = 0, gFlogMaxG = 0;
 
@@ -58,6 +60,7 @@ void flightLogGet(uint32_t j, float *gs, float *asi, float *alt, float *g) {
 // Snapshot accessors: HTTP streams take the head ONCE and index every row against it,
 // so the 10 Hz writer advancing mid-download can't shift rows / mix old and new samples.
 uint32_t flightLogHead() { return gFlogHead; }
+uint32_t flightLogGen()  { return gFlogGen; }
 void flightLogGetAt(uint32_t head, uint32_t j, float *gs, float *asi, float *alt, float *g) {
   uint32_t base = (head < (uint32_t)FLOG_CAP) ? 0 : (head % FLOG_CAP);
   FlogSample &e = gFlog[(base + j) % FLOG_CAP];
@@ -69,6 +72,7 @@ void flightLogInit() {
   gFlog = (FlogSample *)heap_caps_malloc((size_t)sizeof(FlogSample) * FLOG_CAP,
                                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!gFlog) { USBSerial.println("[FLOG] PSRAM alloc failed"); return; }
+  gFlogGen = esp_random();                                // fresh generation every boot
   memset(gFlog, 0, (size_t)sizeof(FlogSample) * FLOG_CAP);
   gFlogFsOk = LittleFS.begin(true);                       // format the new partition on first boot
   if (gFlogFsOk && LittleFS.exists(FLOG_PATH)) {
@@ -129,6 +133,7 @@ void flightLogSave() {
 
 // Clear the log + peaks (web 'reset' button).
 void flightLogReset() {
+  gFlogGen = esp_random();                       // new generation: viewers must full-reload
   gFlogHead = 0; gFlogMaxGs = gFlogMaxAsi = gFlogMaxAlt = gFlogMaxG = 0;
   gFlogEpochMs = 0; gFlogTimeSrc = 0;
   if (gFlog) memset(gFlog, 0, (size_t)sizeof(FlogSample) * FLOG_CAP);

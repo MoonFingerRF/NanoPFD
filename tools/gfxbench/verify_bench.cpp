@@ -155,7 +155,6 @@ static void frameState(state *s, int f) {
   float asi = (tri < 60) ? (60.0f + tri) : (120.0f - (tri - 60));
   s->air_speed      = asi;
   s->alt            = 500.0f + 6.0f * f;
-  s->home_alt       = 480.0f;
   s->vertical_speed = 600.0f * sinf(TAU * f / 40.0f);
   s->gps_alt        = s->alt + 2.0f;
   s->heading      = (float)((2 * f) % 360);

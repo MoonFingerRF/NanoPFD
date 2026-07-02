@@ -6,7 +6,7 @@
 //    BMP390    (baro)   - static pressure -> altitude + vertical speed, and the
 //                         air density (P, T) used to convert pitot dP to speed
 //
-//  SEALEVELPRESSURE_HPA is defined in config.h.
+//  Altitude uses the runtime Kollsman setting (gBaroInHg, config portal).
 // ============================================================================
 #include <Adafruit_I2CDevice.h>
 
@@ -110,8 +110,6 @@ void updateASI(state *s) {
   }
 }
 
-bool BPS_First_Alt;
-
 // State for the vertical-speed derivative
 unsigned long vs_last_time = 0;     // millis() of the previous VS sample
 float         vs_last_alt  = 0;     // altitude (ft) at the previous VS sample
@@ -127,7 +125,6 @@ void initBPS(state *s) {
     bmp.setOutputDataRate(BMP3_ODR_50_HZ);
   }
 
-  BPS_First_Alt = false;
   vs_last_time = 0;
 
   bmp.performReading();
@@ -135,16 +132,6 @@ void initBPS(state *s) {
 
 void updateBPS(state *s) {
   if (bmp.performReading()) {
-    if (!BPS_First_Alt) {
-      // Capture the ground (home) altitude by averaging the first samples.
-      float avg = 0;
-      for (int n = 0; n < 10; n++) {
-        avg += bmp.readAltitude(gBaroInHg * 33.8639f);
-      }
-      s->home_alt = avg / 10.0;
-      BPS_First_Alt = true;
-    }
-
     float new_alt = s->alt * (1 - gAlphaAlt) + gAlphaAlt * 3.28084 * bmp.readAltitude(gBaroInHg * 33.8639f);
 
     // Vertical speed = d(altitude)/dt, expressed in ft/min and smoothed.

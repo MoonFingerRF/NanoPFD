@@ -1,4 +1,9 @@
-#pragma once
+// Classic include guard, NOT #pragma once: the host tools (tools/svggen) build with a
+// sed-modified copy of this file via -I, and headers living in the repo root (e.g.
+// MyCanvas8.h) quote-include the ROOT copy — a macro guard makes whichever copy is
+// included FIRST win, where #pragma once would process both (redefining the board).
+#ifndef NANOPFD_CONFIG_H
+#define NANOPFD_CONFIG_H
 #include <stdint.h>
 // ============================================================================
 //  config.h — project-wide configuration for the InstrumentPanel EFIS
@@ -316,8 +321,8 @@
 //  Board-independent configuration
 // ============================================================================
 
-// Only BOARD_C defines COMBINED_DISPLAY; default it off so `#if COMBINED_DISPLAY`
-// reads cleanly on the dual-display boards.
+// BOARD_C and BOARD_D define COMBINED_DISPLAY (one panel, PFD above ND); default it
+// off so `#if COMBINED_DISPLAY` reads cleanly on the dual-display boards.
 #ifndef COMBINED_DISPLAY
 #define COMBINED_DISPLAY 0
 #endif
@@ -435,15 +440,9 @@ extern volatile bool  gPendingReboot;
 #define MAP_DEFAULT_LAT  39.1031f // fallback center (downtown Cincinnati) when GPS is lost
 #define MAP_DEFAULT_LON -84.5120f
 #define MAP_LABELS       1        // draw airport / navaid identifiers next to their symbols
-// Outer ring used by the home-plotting overlay (kept in sync with the chart range).
-#define ND_MAP_RANGE_M  MAP_RANGE_M
 
 // ---- Rendering tunables ----------------------------------------------------
-// The panel has physically rounded corners that clip a ~quarter-circle of this
-// radius (px) at each corner. Keep text/readouts inset past it. Tune to taste.
-#define SCREEN_CORNER        20
 #define FOV                  45        // attitude-indicator vertical FOV (deg)
-#define SEALEVELPRESSURE_HPA 1013.25f  // standard QNH (= the gBaroInHg 29.92 default)
 // Adjustable local altimeter setting in inHg (the "Kollsman" setting), changed by the
 // IO0 button (tap = +0.01, hold = continuous, wraps 31.00 -> 28.00). The altitude calc
 // (ASI.ino) uses gBaroInHg * 33.8639 (inHg -> hPa). Defined in InstrumentPanel.ino.
@@ -494,9 +493,11 @@ extern volatile float gBaroInHg;
 // at ~10KB free; the 4-bit canvas frees 86KB so everything coexists with headroom).
 // Set to 0 to restore the old flight/config BOOT-hold toggle.
 #define ALWAYS_ON_MODE   1
+// ---- BOARD_C-only canvas/composite knobs (no effect on other boards: BOARD_D
+// hardcodes 4-bit dual-mode + its own encode split; BOARD_A is 8-bit dual-SPI) ----
 // CANVAS_FORCE_4BIT: always use the 4-bit packed PFD canvas (86KB internal, vs 172KB for
 // 8-bit) so the AP + both RID radios fit in internal SRAM. 0 = old auto (8-bit unless WiFi
-// needs the SRAM). The 4-bit math is host-proven identical (tests/test_canvas4.cpp).
+// needs the SRAM). The 4-bit math is host-proven identical (tools/gfxbench fuzz suite).
 #define CANVAS_FORCE_4BIT 1
 // ND_PACKED4: also pack the ND (map/compass) canvas to 4-bit. Halves its PSRAM footprint +
 // the composite-read + fillScreen traffic (the BOARD_C bottleneck is PSRAM bandwidth, since the
@@ -559,3 +560,5 @@ extern volatile bool gRidBle, gRidWifi;
                             //   ([RID] ble_adv/ble_hit/wifi_mgmt/wifi_hit/...) so
                             //   you can see which radio is hearing what. Set 0 later.
 // RID_MAX (max simultaneous targets) is defined in State.h.
+
+#endif  // NANOPFD_CONFIG_H

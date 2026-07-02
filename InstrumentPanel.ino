@@ -28,7 +28,7 @@
 #include "RemoteID.h"    // FAA Remote ID (OpenDroneID) BLE + WiFi traffic receiver
 #include "map_zoom.h"    // runtime touch-zoom range/tier + field-mode state
 #include "Touch.h"       // GT911/CST226 tap reader that drives the zoom
-#include "MyCanvas8.h"   // GFXcanvas8 subclass with a rotation matrix (ND uses it)
+#include "MyCanvas8.h"   // MyCanvas8 = PackCanvas (libs/packgfx), all boards
 #include "layout.h"      // resolution-independent layout math (txtScale, etc.)
 #include "chart_data.h"  // ND moving-map data + MapProj (types needed before auto-prototypes)
 
@@ -202,10 +202,6 @@ Arduino_GFX *makeDisplay1() {
   Arduino_DataBus *bus = new Arduino_ESP32SPIDMA(LCD_DC, LCD_CS, LCD_SCK, LCD_MOSI);
   // Waveshare 1.69 (240x280) panel offsets — matches the original firmware.
   return new Arduino_ST7789(bus, LCD_RST, 0, true, LCD_WIDTH, LCD_HEIGHT, 0, 20, 0, 0);
-#endif
-#ifdef ST7701
-  Arduino_DataBus *bus = new Arduino_ESP32RGBPanel();
-  return new Arduino_S7701S(bus, 1, true, 240, 320, 0, 20, 0, 0);
 #endif
 }
 
@@ -427,18 +423,17 @@ void ndTask(void *params) {
   int  cur         = 0;
   bool blitPending = false;
   unsigned long prevTime = millis();
-  uint32_t lastNdKey = 0;
-  bool     firstFrame = true;
   for (;;) {
     getState(&snap);
-    snap.heading = lrintf(snap.heading * 4.0f) * 0.25f;   // match ndFrameKey's quantum
     // Skip the whole draw + SPI blit when the ND's inputs hash unchanged (the shared
-    // ndFrameKey, hardware-proven on the combined boards). The ST7789 keeps its GRAM,
-    // so a skipped frame simply leaves the panel showing the identical image.
-    uint32_t ndKey = ndFrameKey(&snap);
-    if (!firstFrame && ndKey == lastNdKey) { vTaskDelay(2); continue; }
-    firstFrame = false;
-    lastNdKey = ndKey;
+    // ndFrameChanged, which also quantizes the snapshot heading so drawn == keyed;
+    // hardware-proven on the combined boards). The ST7789 keeps its GRAM, so a skipped
+    // frame simply leaves the panel showing the identical image. blitIndexed() bakes
+    // the live palette at blit time, so a portal palette edit must force one redraw —
+    // consume gPaletteDirty here (this board has no other consumer of it).
+    bool changed = ndFrameChanged(&snap);
+    if (gPaletteDirty) { gPaletteDirty = false; changed = true; }
+    if (!changed) { vTaskDelay(2); continue; }
     unsigned long t0 = micros();
     drawNavigationDisplay(gNdCanvas[cur], &snap);
     gNdDrawUs = micros() - t0;

@@ -252,10 +252,17 @@ void updateBatteryPMIC() {
 // Latest smoothed cell voltage. On ADC boards the divider read is bus-free, so we
 // sample it here on demand; on BOARD_D the value is refreshed by the sensor task
 // (updateBatteryPMIC) and we just return the cached reading (no I2C from a draw task).
+// The ADC sample + EMA step is rate-limited: callers poll at wildly different rates
+// (the ND skip loop hashes this at ~500 Hz) and ALPHA_BATT is tuned for ~20 Hz.
 float readBatteryVoltage() {
 #if !BATT_VIA_PMIC
-  float v = analogRead(BATT_ADC_PIN) * BATT_ADC_SCALE;
-  battery_voltage = battery_voltage * (1 - ALPHA_BATT) + ALPHA_BATT * v;
+  static uint32_t lastMs = 0;
+  uint32_t now = millis();
+  if (now - lastMs >= 50) {
+    lastMs = now;
+    float v = analogRead(BATT_ADC_PIN) * BATT_ADC_SCALE;
+    battery_voltage = battery_voltage * (1 - ALPHA_BATT) + ALPHA_BATT * v;
+  }
 #endif
   return battery_voltage;
 }
@@ -1411,11 +1418,17 @@ static void drawChart(MyCanvas8 *canvas, int cx, int cy, int rad,
     static float    medLat0 = 999.0f, medLon0 = 999.0f;
     static float    medSpan = -1.0f;              // max poly lat-extent (one-time)
     const int MED_CAP = 60000;                    // segments (960 KB of the free PSRAM)
-    if (!medSeg) {
+    static bool medTried = false;                 // one attempt; a partial alloc must not
+    if (!medTried) {                              // retry (or leak) every frame
+      medTried = true;
       medSeg = (float *)heap_caps_malloc((size_t)MED_CAP * 2 * sizeof(float),
                                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
       medCnt = (uint16_t *)heap_caps_malloc((size_t)(MED_CAP / 2) * sizeof(uint16_t),
                                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+      if (!medSeg || !medCnt) {
+        free(medSeg); free(medCnt);
+        medSeg = nullptr; medCnt = nullptr;
+      }
     }
     if (medSpan < 0) {
       medSpan = 0.0f;
@@ -1499,7 +1512,9 @@ static void drawChart(MyCanvas8 *canvas, int cx, int cy, int rad,
     if (rr < 2) continue;
     int rcx, rcy; mapXY(m, r.lat, r.lon, rcx, rcy);
     long ddx = rcx - cx, ddy = rcy - cy, reach = (long)rad + rr;
-    if (ddx * ddx + ddy * ddy > reach * reach) continue;   // circle can't reach the view
+    // 64-bit: outside the charted grid the border cells still iterate, and a far ring
+    // projects past 46341 px where the 32-bit square would wrap (stray dots on the ND)
+    if ((int64_t)ddx * ddx + (int64_t)ddy * ddy > (int64_t)reach * reach) continue;
 #ifdef SVG_RENDER
     if (mapInCirc(rcx, rcy, cx, cy, r2) && !mapBotMask(canvas, cx, cy, rcx, rcy)) { extern void svgLandmark(const char *, int, int);
       svgLandmark(r.type==RG_APT_LARGE?"ring_lg":r.type==RG_APT_MEDIUM?"ring_md":
@@ -1696,15 +1711,17 @@ static void drawFlightPlan(MyCanvas8 *canvas, int cx, int cy, int rad,
 }
 
 // Render the Navigation Display (rotating compass card / HSI) into `canvas`.
-// Heading is the tilt-compensated value computed in updateHeading() (IMU.ino),
-// so the card stays accurate when the unit is pitched or rolled.
-// ---- ND change detection (shared by every combined board's render loop) -------
+// Heading is the fused-IMU nose azimuth (headingFromQuat + heading offset), so the
+// card stays accurate when the unit is pitched or rolled.
+// ---- ND change detection (shared by every board's ND render loop) -------------
 // The ND redraws only when an input that changes its PIXELS changes. Heading is
 // quantized to 0.25 deg — sub-pixel at the ~240 px compass rim — and positions to
 // ~0.3 m (sub-pixel at the deepest zoom), so a quiescent bench/cruise frame hashes
-// identically and the whole core-0 draw+encode is skipped (the previous encoded rows
-// are reused; the palette is applied at push decode, so palette edits never need a
-// redraw). Any real motion changes the key and the ND renders exactly as before.
+// identically and the whole draw+encode/blit is skipped (previous encoded rows /
+// panel GRAM are reused). Palette edits are NOT keyed: BOARD_D applies the palette
+// at push decode so edits show without a redraw, but boards that bake the palette
+// at composite/blit time (A, C) must force a redraw on gPaletteDirty — see
+// ndFrameChanged's callers. Any real motion changes the key as before.
 uint32_t fplanRev();
 float readBatteryVoltage();
 static inline void ndkey__mix(uint32_t &h, uint32_t v) { h ^= v; h *= 16777619u; }
@@ -1739,6 +1756,21 @@ uint32_t ndFrameKey(const state *s) {
   return h;
 }
 
+// One-stop skip test for the ND render loops: quantizes the snapshot's heading to
+// the key's own 0.25-deg quantum IN PLACE (so what is drawn matches what was keyed),
+// hashes, and compares against the previous frame. Exactly one loop per build calls
+// this (ndTask on A, combinedTask on C/D), so the statics are single-caller.
+bool ndFrameChanged(state *s) {
+  s->heading = lrintf(s->heading * 4.0f) * 0.25f;
+  static uint32_t last = 0;
+  static bool     first = true;
+  uint32_t key = ndFrameKey(s);
+  if (!first && key == last) return false;
+  first = false;
+  last = key;
+  return true;
+}
+
 
 #if BOARD_D && !defined(SVG_RENDER)
 volatile unsigned long gProfNd[6];   // PROF: fill / chart / rose / hdgbox+rings / overlays / corner us
@@ -1770,11 +1802,10 @@ void drawNavigationDisplay(MyCanvas8 *canvas, state *s) {
   float angle = s->IMU ? s->heading : 0.0f;
 
   // Map center: live GPS; when GPS is lost, the last position that had a lock
-  // (restored from NVS across power cycles); only if there has never been one
-  // does it fall back to the hard-coded default (Cincinnati).
+  // (restored from NVS across power cycles), else the hard-coded default
+  // (Cincinnati). In field mode it instead freezes on the captured field point P
+  // so the small field stays put.
   bool  gpsOk = s->GPS;
-  // Map centre: live GPS normally; in field mode it freezes on the captured field
-  // point P so the small field stays put (and is shareable).
   bool  field = gMapFieldActive;
   float clat  = field ? gMapFieldLat : (s->has_pos ? s->last_lat : MAP_DEFAULT_LAT);
   float clon  = field ? gMapFieldLon : (s->has_pos ? s->last_lon : MAP_DEFAULT_LON);

@@ -1,15 +1,15 @@
 #pragma once
-#include "config.h"            // BOARD_C enables the optional 4-bit packed canvas (below)
+#include "config.h"            // board select + canvas-format knobs
 #include <Adafruit_GFX.h>
 #include <Fonts/FreeSans9pt7b.h>
 #include <Fonts/FreeMono9pt7b.h>
 
 #ifndef SVG_RENDER
 // EVERY board draws on PackCanvas (libs/packgfx): an Adafruit_GFX palette canvas that
-// is 8-bit (with setRotation fast paths — the dual-SPI board runs its panels at
-// rotations 2 and 1), 4-bit packed, or 4-bit DUAL-MODE per instance. All of the
-// packing/RLE-fusion optimizations live in the library so every board (and future
-// board) inherits them; this header just binds the project's canvas name to it.
+// is 8-bit (with setRotation fast paths for panels that need a rotated canvas),
+// 4-bit packed, or 4-bit DUAL-MODE per instance. All of the packing/RLE-fusion
+// optimizations live in the library so every board (and future board) inherits
+// them; this header just binds the project's canvas name to it.
 #include "libs/packgfx/PackCanvas.h"
 using MyCanvas8 = PackCanvas;
 
@@ -35,8 +35,7 @@ public:
   void drawPixel(int16_t x, int16_t y, uint16_t color) {
     if (identity) {                  // matrix identity (the common case): inline the canvas
       // rotation + a direct buffer write, avoiding the non-inlined GFXcanvas8::drawPixel call
-      // on EVERY pixel. Byte-identical to the base path, now for ALL rotations (BOARD_C/D are
-      // rot0; BOARD_A is rot2 PFD / rot1 ND -> the map's per-pixel draw gets this too).
+      // on EVERY pixel. Byte-identical to the base path, for ALL rotations.
       if ((uint16_t)x >= (uint16_t)_width || (uint16_t)y >= (uint16_t)_height) return;
       switch (rotation) {
         case 1: { int16_t t = x; x = WIDTH - 1 - y; y = t; } break;

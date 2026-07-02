@@ -1,20 +1,12 @@
 // ============================================================================
-//  WebConfig.ino — config-mode WiFi access point + captive-portal settings page.
+//  WebConfig.ino — always-on WiFi access point + captive-portal settings page.
 //
-//  CONFIG MODE: NanoPFD brings up a WiFi AP ("NanoPFD"). Join it from a phone and a
-//  captive portal pops a TABBED settings page (Attitude / Display / Nav / Air / WiFi):
-//  IMU orientation + compass heading offset, the color palette (per-color pickers),
-//  map zoom, local pressure, AP password. Changes apply LIVE on the panel and save to
-//  flash.
-//
-//  Why it's a MODE, not always-on: WiFi and the Remote ID BLE scanner can't run at
-//  once on this board. Measured on hardware: after the PFD canvas the chip has ~84 KB
-//  of internal SRAM, and the BLE controller+host eat ~71 KB of it, leaving ~13 KB —
-//  far too little for the WiFi driver (even trimmed). So the two are mutually
-//  exclusive, chosen at boot by an NVS flag ("cfg"/"apmode", default false = flight):
-//    flight mode  -> Remote ID (BLE), no AP
-//    config mode  -> WiFi AP (no BLE), so WiFi has the full ~84 KB to work with
-//  Toggle the flag + reboot by HOLDING the BOOT button ~3 s (InstrumentPanel.ino).
+//  NanoPFD broadcasts a WiFi AP ("NanoPFD") at all times, alongside the display and
+//  both Remote ID receivers. Join it from a phone and a captive portal pops the page:
+//  two primary tabs (Log / Flight Plan) plus a Settings dropdown (Attitude / Display /
+//  Nav / Air / Tune / WiFi) — IMU orientation + mount trim, heading offset, the color
+//  palette, map zoom, pressure, units + V-speeds, smoothing, AP password, RID toggles.
+//  Most changes apply LIVE on the panel; SAVE TO FLASH persists them.
 //
 //  The page is one self-contained HTML string in flash (no filesystem); the JSON
 //  API is hand-built (no JSON library) to keep flash + RAM tiny.
@@ -249,7 +241,7 @@ canvas#pmap{width:100%;height:280px;background:#06090c;border:1px solid var(--ln
 <div class=c><h2>Remote ID receiver</h2>
 <div class=r><label>Bluetooth LE</label><label class=tg><input type=checkbox id=rb><span class=sl></span></label></div>
 <div class=r><label>WiFi</label><label class=tg><input type=checkbox id=rw><span class=sl></span></label></div>
-<div class=u>Plots nearby drones as orange dots on the compass. Both radios run continuously alongside the AP and the display &mdash; WiFi RID listens on the AP's channel (6, where Remote&nbsp;ID beacons live), BLE scans at low duty. Toggles apply live.</div></div>
+<div class=u>Plots nearby drones as orange dots on the compass. Both radios run continuously alongside the AP and the display &mdash; WiFi RID listens on the AP's channel (6, where Remote&nbsp;ID beacons live), BLE scans at low duty. Toggles are saved to flash and applied at the next boot.</div></div>
 <div class=c><h2>WiFi AP</h2>
 <div class=r><label>AP password</label><input type=text id=pw maxlength=63></div>
 <div class=u>8&ndash;63 chars for WPA2; shorter = open network</div></div>
@@ -281,15 +273,18 @@ $('mm').onchange=function(){ap('minimap='+(this.checked?1:0))};
 $('b').onchange=function(){ap('baro='+this.value)};
 $('pt').onchange=function(){ap('ptrim='+this.value)};$('rt').onchange=function(){ap('rtrim='+this.value)};
 ['aatt','ag','aalt','avs','aasi','vsifs','gmfs','ugs','ualt','v1','vr','vst','vcaut','vmx'].forEach(function(id){$(id).onchange=function(){ap(id+'='+this.value)}});
-$('uasi').onchange=function(){ap('uasi='+this.value).then(function(){setTimeout(load,300)})}}
+$('pw').oninput=function(){this.dataset.d=1};
+$('uasi').onchange=function(){var F=[0.868976,1,1.60934],o=+(this.dataset.u||this.value),k=F[this.value]/F[o];
+['v1','vr','vst','vcaut','vmx'].forEach(function(id){var e=$(id);e.value=(+e.value*k).toFixed(1)});
+this.dataset.u=this.value;ap('uasi='+this.value).then(function(){setTimeout(load,300)})}}
 function setLevel(){ap('level=1').then(function(){flash('✓ captured');setTimeout(load,500)})}
 function load(){fetch('/api').then(function(r){return r.json()}).then(function(d){
 $('v').checked=!!d.oriV;$('r').checked=!!d.oriR;$('p').checked=!!d.oriP;$('sw').checked=!!d.oriS;
-$('hdg').value=d.hdg;$('b').value=d.baro.toFixed(2);$('pw').value=d.pass;
+$('hdg').value=d.hdg;$('b').value=d.baro.toFixed(2);if(!$('pw').dataset.d)$('pw').value=d.pass;
 $('rb').checked=!!d.ridble;$('rw').checked=!!d.ridwifi;$('mm').checked=!!d.minimap;
 $('pt').value=d.ptrim;$('rt').value=d.rtrim;$('aatt').value=d.aatt;$('ag').value=d.ag;
 $('aalt').value=d.aalt;$('avs').value=d.avs;$('aasi').value=d.aasi;$('vsifs').value=d.vsifs;$('gmfs').value=d.gmfs;
-$('uasi').value=d.uasi;$('ugs').value=d.ugs;$('ualt').value=d.ualt;$('v1').value=d.v1;$('vr').value=d.vr;$('vst').value=d.vst;$('vcaut').value=d.vcaut;$('vmx').value=d.vmx;
+$('uasi').value=d.uasi;$('uasi').dataset.u=d.uasi;$('ugs').value=d.ugs;$('ualt').value=d.ualt;$('v1').value=d.v1;$('vr').value=d.vr;$('vst').value=d.vst;$('vcaut').value=d.vcaut;$('vmx').value=d.vmx;
 var z=$('z');z.innerHTML='';d.zooms.forEach(function(m,i){var o=document.createElement('option');
 o.value=i;o.text=m;if(i==d.zoom)o.selected=true;z.add(o)});
 var pe=$('pal');pe.innerHTML='';d.pal.forEach(function(hex,i){
@@ -307,8 +302,8 @@ function save(){var q='oriV='+($('v').checked?1:0)+'&oriR='+($('r').checked?1:0)
 +'&uasi='+$('uasi').value+'&ugs='+$('ugs').value+'&ualt='+$('ualt').value+'&v1='+$('v1').value+'&vr='+$('vr').value+'&vst='+$('vst').value+'&vcaut='+$('vcaut').value+'&vmx='+$('vmx').value
 +'&pass='+encodeURIComponent($('pw').value);
 for(var i=0;i<PAL.length;i++){var e=$('pal'+i);if(e)q+='&pal'+i+'='+encodeURIComponent(e.value)}
-ap(q).then(function(r){flash(r.ok?'✓ saved':'error')})}
-var LOG=null,met=0,v0=0,v1=0;
+ap(q).then(function(r){if(r.ok)delete $('pw').dataset.d;flash(r.ok?'✓ saved':'error')})}
+var LOG=null,v0=0,v1=0;
 function fmtT(s){var m=Math.floor(s/60),x=Math.round(s%60);return m+':'+(x<10?'0':'')+x}
 function z2(x){return(x<10?'0':'')+x}
 function fmtClock(e){var d=new Date(e*1000);return z2(d.getUTCHours())+':'+z2(d.getUTCMinutes())+':'+z2(d.getUTCSeconds())}
@@ -327,8 +322,10 @@ var logTimer=null;
 function logPollStart(){if(!logTimer)logTimer=setInterval(logPoll,1000)}
 function logPoll(){
 if($('log').classList.contains('hide')||!LOG)return;       // only while the Log tab shows
-fetch('/flog?since='+LOG.head).then(function(r){return r.json()}).then(function(d){
-if(d.resync||d.head<LOG.head)return loadLog();
+var L=LOG,since=L.head;                                    // snapshot the cursor at issue time
+fetch('/flog?since='+since).then(function(r){return r.json()}).then(function(d){
+if(LOG!==L||LOG.head!==since)return;                       // stale: reload or overlapping poll won
+if(d.resync||d.head<LOG.head||d.gen!==LOG.gen)return loadLog();
 var k=d.n||0;
 if(k>0){var atFit=(v0<=0&&v1>=LOG.n-0.5);
 LOG.gs=LOG.gs.concat(d.gs);LOG.asi=LOG.asi.concat(d.asi);LOG.alt=LOG.alt.concat(d.alt);LOG.g=LOG.g.concat(d.g);
@@ -574,12 +571,14 @@ static void cfgHandleApiSet() {
 }
 
 // ---- flight log endpoints (FlightLog.ino) ----------------------------------
-// /flog      -> JSON: session peaks + a downsampled series (<=720 pts/metric) for the plot
-// /flog.csv  -> full 10 Hz log as a CSV download (streamed)
-// /flog/reset-> clear the log + peaks
+// /flog          -> JSON: session peaks + the full raw 10 Hz series (streamed)
+// /flog?since=N  -> JSON: only the samples after device sample-counter N (live poll)
+// /flog.csv      -> full 10 Hz log as a CSV download (streamed)
+// /flog/reset    -> clear the log + peaks
 extern volatile float gFlogMaxGs, gFlogMaxAsi, gFlogMaxAlt, gFlogMaxG;
 extern uint32_t flightLogLastEpochSec();   // epoch (UTC s) of the newest sample; 0 if never stamped
 extern uint8_t  flightLogTimeSrc();        // 0=none 1=system(relative) 2=GPS UTC
+extern uint32_t flightLogGen();            // log generation nonce (new per boot / per reset)
 
 // Stream one downsampled metric array as a chunked JSON fragment: "key":[v,v,...]
 // which: 0=gps-speed 1=airspeed 2=altitude 3=g. Bucket = the peak over `step` samples.
@@ -615,8 +614,11 @@ static void flogStreamArray(const char *key, uint32_t head, uint32_t j0, uint32_
 // samples after it. No wall-clock is involved in the protocol on either side, so a
 // phone whose clock disagrees with the device (or with GPS time) can never request
 // the wrong window; UTC labels still come from the device's tend back-count alone.
-// A head that went BACKWARDS (device rebooted / log reset) answers {"resync":1} and
-// the client reloads from scratch.
+// A head that went BACKWARDS (device rebooted / log reset) answers {"resync":1}; a
+// "gen" nonce (new per boot and per reset) catches the case where the head REGROWS
+// past the client's cursor while its timers were suspended (locked phone) — without
+// it, two unrelated logs would splice seamlessly. Either signal makes the client
+// reload from scratch.
 static void cfgHandleFlog() {
   uint32_t hsnap = flightLogHead();          // ring snapshot: one consistent view per request
   uint32_t cnt = hsnap < (uint32_t)FLOG_CAP ? hsnap : (uint32_t)FLOG_CAP;
@@ -624,14 +626,16 @@ static void cfgHandleFlog() {
   if (cfgServer.hasArg("since")) {
     uint32_t since = (uint32_t)cfgServer.arg("since").toInt();
     if (since > hsnap || hsnap - since > cnt) {   // rebooted/reset, or the ring lapped
-      cfgServer.send(200, "application/json", "{\"resync\":1,\"head\":" + String(hsnap) + "}");
+      cfgServer.send(200, "application/json", "{\"resync\":1,\"gen\":" + String(flightLogGen()) +
+                                              ",\"head\":" + String(hsnap) + "}");
       return;                                     // the client reloads from scratch
     }
     j0 = cnt - (hsnap - since);                   // tail after the client's cursor
   }
   cfgServer.setContentLength(CONTENT_LENGTH_UNKNOWN);        // chunked
   cfgServer.send(200, "application/json", "");
-  String head = "{\"hz\":10,\"head\":" + String(hsnap) + ",\"secs\":" + String(cnt / 10) +
+  String head = "{\"hz\":10,\"gen\":" + String(flightLogGen()) +
+                ",\"head\":" + String(hsnap) + ",\"secs\":" + String(cnt / 10) +
                 ",\"tend\":" + String(flightLogLastEpochSec()) + ",\"tsrc\":" + String((int)flightLogTimeSrc()) + ",";
   head += "\"maxgs\":" + String(gFlogMaxGs, 1) + ",\"maxasi\":" + String(gFlogMaxAsi, 1) +
           ",\"maxalt\":" + String((int)gFlogMaxAlt) + ",\"maxg\":" + String(gFlogMaxG, 2) + ",";
@@ -760,8 +764,8 @@ static void cfgTask(void *) {
   }
 }
 
-// Bring up the AP + captive portal + web server. Called every boot, after the BLE
-// controller (so BLE claims internal SRAM first).
+// Bring up the AP + captive portal + web server. Called every boot, BEFORE
+// remoteid_begin_ap() — the BLE RID scanner rides alongside once the AP is up.
 //
 // We do NOT use Arduino's WiFi.softAP(): it always allocates the core's DEFAULT WiFi
 // buffer pool (10 static + 32 dynamic RX, AMPDU reorder buffers, ...), which can't fit

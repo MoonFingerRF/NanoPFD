@@ -42,9 +42,8 @@
 //           is never worse than the flat canvas.
 //
 //  dualMode == false (default): every line stays FLAT forever — bit-identical
-//  behavior to the original packed4 canvas (BOARD_C ships this way until its
-//  composite is dual-mode-aware). Only fillScreen() consults the flag; the pixel
-//  paths just see all-FLAT side-state.
+//  behavior to the original packed4 canvas. Only fillScreen() consults the flag;
+//  the pixel paths just see all-FLAT side-state.
 //
 //  RAW-ACCESS CONTRACT (attitude sampler + any composite/blit that reads bytes):
 //  call flatten(y0, y1) before poking/reading rows via rawBuffer(); getBuffer()

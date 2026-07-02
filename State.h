@@ -26,12 +26,12 @@ struct state {
   // --- accelerometer (m/s^2, reordered into the display frame) --------------
   float ax, ay, az;
 
-  // --- magnetometer (uT, reordered into the display frame) ------------------
-  float mx, my, mz;
-  float heading;                   // tilt-compensated magnetic heading (deg, 0..360)
+  // --- heading ---------------------------------------------------------------
+  float heading;                   // fused-IMU magnetic heading (headingFromQuat +
+                                   // heading offset), deg 0..360
 
   // --- barometric altitude --------------------------------------------------
-  float alt, home_alt;             // current MSL altitude (ft), ground reference
+  float alt;                       // current MSL altitude (ft)
   float vertical_speed;            // ft/min (climb positive)
 
   // --- speeds ---------------------------------------------------------------
@@ -40,10 +40,10 @@ struct state {
 
   // --- GPS position ---------------------------------------------------------
   float lat, lon, gps_alt;
-  float home_lat, home_lon, home_gps_alt;
+  float home_lat, home_lon;        // first-fix "home" (bearing/distance overlay)
   float last_lat, last_lon;        // last position with a GPS lock; persists to NVS,
   bool  has_pos;                   //   used as the map center when GPS is lost
-  int   sats;                      // GPS satellites in use (from GGA)
+  int   sats;                      // GPS satellites in use (UBX NAV-PVT numSV)
 
   // --- Remote ID traffic (ASTM F3411 / OpenDroneID) -------------------------
   // Drones/aircraft broadcasting their position + altitude over BLE / WiFi,
@@ -60,7 +60,6 @@ inline void init_state(state *a) {
   a->gy = -1.0f;       // gravity points "down" in the body frame
   a->ay =  9.8f;       // specific force points UP at rest (matches every IMU publisher;
                        // -9.8 pegged the slip ball full-scale until the first sample)
-  a->mz =  1.0f;
 }
 
 // `state` is POD, so a single assignment copies it correctly and never drifts

@@ -4,7 +4,7 @@
 //  Primary: BNO08x 9-DOF (external, I2C 0x4A). Provides via the shared state:
 //    - attitude : GRAVITY report -> "down" vector (s->gx/gy/gz)
 //    - g-force  : ACCELEROMETER magnitude -> load factor (s->g) + peak (max_g)
-//    - heading  : MAGNETIC_FIELD_CALIBRATED -> compass (s->mx/my/mz)
+//    - heading  : ROTATION_VECTOR quaternion -> nose azimuth (headingFromQuat)
 //
 //  Fallback: onboard QMI8658C (I2C 0x6B). 6-axis, no magnetometer -> attitude
 //  (from accel) + g-force only; heading freezes while on the fallback.
@@ -313,23 +313,6 @@ void updateIMU(state *s) {
           s->az = s->az * (1 - gAlphaAtt) + gAlphaAtt * az;
           s->g  = s->g  * (1 - gAlphaG)   + gAlphaG  * amag / 9.8;
           if (s->g > s->max_g) s->max_g = s->g;   // track peak load factor
-          break;
-        }
-      case SH2_MAGNETIC_FIELD_CALIBRATED:   // not enabled now (heading is the RV); kept harmless
-        {
-          float mx = sensorValue.un.magneticField.x;
-          float my = sensorValue.un.magneticField.z;
-          float mz = sensorValue.un.magneticField.y;
-          s->mx = s->mx * (1 - gAlphaAtt) + gAlphaAtt * mx;
-          s->my = s->my * (1 - gAlphaAtt) + gAlphaAtt * my;
-          s->mz = s->mz * (1 - gAlphaAtt) + gAlphaAtt * mz;
-          break;
-        }
-      case SH2_LINEAR_ACCELERATION:
-        {
-          float lx = sensorValue.un.linearAcceleration.x;
-          float ly = sensorValue.un.linearAcceleration.z;
-          float lz = sensorValue.un.linearAcceleration.y;
           break;
         }
       case SH2_GRAVITY:

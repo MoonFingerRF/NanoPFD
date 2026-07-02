@@ -684,7 +684,7 @@ int main() {
   s.g = 1.0f; s.max_g = 1.2f;
   s.ax = 0.0f; s.ay = -1.0f; s.az = 0.0f;          // slip ball centred
   s.air_speed = 110;
-  s.alt = 850; s.home_alt = 480; s.vertical_speed = 0;   // 850 ft, level
+  s.alt = 850; s.vertical_speed = 0;   // 850 ft, level
   s.heading = 75; s.ground_track = 91; s.ground_speed = 118;   // ~16 deg crab -> track clearly distinct
   s.lat = MAP_DEFAULT_LAT; s.lon = MAP_DEFAULT_LON;
   s.last_lat = MAP_DEFAULT_LAT; s.last_lon = MAP_DEFAULT_LON;   // ND centres on last_*
@@ -703,7 +703,6 @@ int main() {
   s.last_lat = 39.85f; s.last_lon = -75.13f;
   s.home_lat = 39.85f + 0.16f; s.home_lon = -75.13f - 0.05f; // NNW -> green bearing line shows
   s.rid[0] = { s.last_lat + 0.026f, s.last_lon + 0.030f, 350 };  // re-centre the demo RID target on Philadelphia
-  s.home_alt = 30;
   SvgCanvas nd(RGB_WIDTH, ND_CANVAS_H);
   drawNavigationDisplay(&nd, &s);
   genLegend("docs/nd_legend.svg", nd.elems, nd.width(), nd.height());

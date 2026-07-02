@@ -4,8 +4,8 @@
 # Compiles the REAL /MyCanvas8.h on the host with the same recipe as tools/svggen
 # (Arduino shim + Adafruit_GFX, -DARDUINO so GFX pulls the shim's Arduino.h) but
 # WITHOUT -DSVG_RENDER, so the real packed4 pixel paths are what we test against.
-# The repo config.h selects BOARD_D, which activates the same (BOARD_C||BOARD_D)
-# dual-format branch of MyCanvas8 — no config rewrite needed, repo untouched.
+# MyCanvas8 binds PackCanvas unconditionally for every non-SVG build, so the suite
+# tests the shipped canvas under any board selection — repo untouched.
 #
 # Two passes: full iteration counts at -O2, then a reduced-count pass under
 # ASan+UBSan (catches OOB writes and misaligned loads the fast pass can't).
