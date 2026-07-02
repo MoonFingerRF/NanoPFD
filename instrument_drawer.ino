@@ -197,26 +197,46 @@ void drawArrowNumber(MyCanvas8 *canvas, const char *str, int x, int y, int w, in
 
 float battery_voltage = 4.2;
 
+// Slip/skid scale: a white annular arc spanning +-range about straight-down (radii
+// r1..r2), rounded end caps, the "ball" as a black gap at the slip angle, and two
+// black centre reference marks. Built DIRECTLY as per-row horizontal spans of the
+// annulus segment (row dy: outer bound = circle, side bound = the +-range radial,
+// inner bound = the r1 hole). The old version painted a full r2 DISC and then erased
+// ~95% of it with a disc + full-width rect + two triangles — ~180K pixel writes for a
+// ~3K-pixel widget, measured 11-13 ms/frame on BOARD_D. This is ~30 span fills.
 void drawTurnCoordinator(MyCanvas8 *canvas, float x, float y, float r1, float r2, float range, float angle) {
-  canvas->fillCircle(x, y, r2 - 1, IWHITE);
-  canvas->fillCircle(x, y, r1 - 1, IBLACK);
-  float r = (r1 + r2) / 2.0;
-  float c = cos(range);
-  float s = sin(range);
-  canvas->fillRect(0, y - r2, canvas->width(), r2 + r1 * c, IBLACK);
-  canvas->fillTriangle(x + r1 * s, y + r1 * c, x + (r2 + 2) * s, y + (r2 + 2) * c, x + r2 / s, y + r1 * c, IBLACK);
-  canvas->fillTriangle(x - r1 * s, y + r1 * c, x - (r2 + 2) * s, y + (r2 + 2) * c, x - r2 / s, y + r1 * c, IBLACK);
-  canvas->fillCircle(x + r * s, y + r * c, 0.5 * (r2 - r1), IWHITE);
-  canvas->fillCircle(x - r * s, y + r * c, 0.5 * (r2 - r1), IWHITE);
-  if (angle > range)
-    angle = range;
-  if (angle < -range)
-    angle = -range;
-  c = cos(angle);
-  s = sin(angle);
-  canvas->fillCircle(x + r * s, y + r * c, 0.5 * (r2 - r1) - 1, IBLACK);
-  canvas->drawFastVLine(x - (r2 - r1) * 0.5, y, r2 + 2, IBLACK);
-  canvas->drawFastVLine(x + (r2 - r1) * 0.5, y, r2 + 2, IBLACK);
+  float c = cosf(range), s = sinf(range);
+  float tanr = s / c;
+  int   cx = (int)x, cy = (int)y;
+  long  R1 = (long)((r1 - 1) * (r1 - 1));       // annulus bounds match the old
+  long  R2 = (long)((r2 - 1) * (r2 - 1));       // fillCircle(r2-1) minus fillCircle(r1-1)
+  int   yTop = (int)ceilf(r1 * c);              // the old full-width rect erased above r1*cos
+  int   yBot = (int)(r2 - 1);
+  for (int dy = yTop; dy <= yBot; dy++) {
+    long dy2 = (long)dy * dy;
+    if (dy2 > R2) break;
+    int xb = (int)sqrtf((float)(R2 - dy2));     // outer circle
+    int xr = (int)(dy * tanr);                  // radial clip (the old triangle erases)
+    if (xr < xb) xb = xr;
+    int xa = (dy2 >= R1) ? 0 : (int)sqrtf((float)(R1 - dy2)) + 1;   // inner hole
+    if (xb < xa) continue;
+    if (xa == 0) {
+      canvas->drawFastHLine(cx - xb, cy + dy, 2 * xb + 1, IWHITE);
+    } else {
+      canvas->drawFastHLine(cx - xb, cy + dy, xb - xa + 1, IWHITE);
+      canvas->drawFastHLine(cx + xa, cy + dy, xb - xa + 1, IWHITE);
+    }
+  }
+  float r = (r1 + r2) / 2.0f;
+  canvas->fillCircle(x + r * s, y + r * c, 0.5f * (r2 - r1), IWHITE);   // rounded end caps
+  canvas->fillCircle(x - r * s, y + r * c, 0.5f * (r2 - r1), IWHITE);
+  if (angle > range)  angle = range;
+  if (angle < -range) angle = -range;
+  c = cosf(angle);
+  s = sinf(angle);
+  canvas->fillCircle(x + r * s, y + r * c, 0.5f * (r2 - r1) - 1, IBLACK);  // the ball gap
+  canvas->drawFastVLine(x - (r2 - r1) * 0.5f, y, r2 + 2, IBLACK);          // centre marks
+  canvas->drawFastVLine(x + (r2 - r1) * 0.5f, y, r2 + 2, IBLACK);
 }
 
 #if BATT_VIA_PMIC
@@ -417,7 +437,19 @@ static void speedDash(MyCanvas8 *canvas, int midPointY, int stdW2, int tapeX, in
 // Render the full Primary Flight Display into `canvas`, sampling the pre-built
 // pitch ladder `inc_map`. All geometry is derived from the canvas size, so it
 // scales with the panel resolution.
+#if BOARD_D && !defined(SVG_RENDER)
+volatile unsigned long gProfPfd[8];   // PROF: fill+tc / spdTape / spdBox / altTape+box / rest / att / post
+#define PFD_PROF(slot, t) do { unsigned long _n = micros(); gProfPfd[slot] = _n - (t); (t) = _n; } while (0)
+#else
+#define PFD_PROF(slot, t) do { (void)(t); } while (0)
+#endif
+
 void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool showCompass) {
+#if BOARD_D && !defined(SVG_RENDER)
+  unsigned long _pt = micros();
+#else
+  unsigned long _pt = 0;
+#endif
   canvas->setRotationMatrix();   // identity: all PFD drawing is untransformed
                                  // (only the heading-arc labels rotate)
   int width = canvas->width();
@@ -461,6 +493,7 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
   tcy = tcy * (1 - ALPHA_TURNCOORD) + ALPHA_TURNCOORD * s->ay;
   drawTurnCoordinator(canvas, midPointX, midPointY, stdW1 + lyt::scaled(6, width),
                       stdW1 + lyt::scaled(17, width), p / 12, atan2(tcx, tcy));
+  PFD_PROF(0, _pt);
 
   //draw speed
   float air_speed = 0;
@@ -484,6 +517,7 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
     }
   }
 
+  PFD_PROF(1, _pt);
   char str[6];
   if (s->ASI)
     sprintf(str, "%d", int(air_speed));
@@ -492,6 +526,7 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
   canvas->setFont(&FreeMono9pt7b);
   drawArrowNumber(canvas, str, midPointX - stdW1 - 2, midPointY, 37 * lyt::txtScale(width), 33 * lyt::txtScale(width), 0);
   canvas->setFont();
+  PFD_PROF(2, _pt);
 
   //draw speed outline
   canvas->fillRect(stdW3, midPointY - stdW2 - stdW3 + 1, midPointX - stdW2 - stdW3, stdW3 + 1, IBLACK);
@@ -531,6 +566,7 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
   canvas->setFont(&FreeMono9pt7b);
   drawArrowNumber(canvas, str, midPointX + stdW1 + lyt::scaled(2, width), midPointY,
                   lyt::scaled(37, width), lyt::scaled(33, width), 1);
+  PFD_PROF(3, _pt);
   canvas->setFont();
 
   //draw alt outline
@@ -566,6 +602,7 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
     canvas->print(ga);
   }
 
+  PFD_PROF(4, _pt);
   // ---- draw horizon (attitude indicator) ----------------------------------
   // The pitch ladder lives in inc_map as a tall strip. For each screen pixel in
   // the circular attitude window we sample inc_map at a position that is rotated
@@ -610,6 +647,66 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
               : (rot == 2) ? -nativeW
                            :  1;            // rot == 3
 
+#if (BOARD_C || BOARD_D) && !defined(SVG_RENDER)
+  if (canvas->packed4) {
+    // ---- ROW-MAJOR fixed-point sampler (packed4, rot 0 — the combined panels) ----
+    // Walk screen ROWS so output is sequential BYTES (two samples packed per store, no
+    // read-modify-write except the odd edges), and step the texture coords in 16.16
+    // fixed point (two integer adds per pixel instead of two float adds + casts).
+    // Texture coords at logical (x, y) from the attitude centre:
+    //   px = stdW1 - mxx*x - mxy*y      py = angle - myx*x - myy*y
+    // so along a row the steps are (-mxx, -myx). Row extent = the circle chord clamped
+    // to +-stdW2 (same pixel set as the old per-column walk, modulo the usual +-1px
+    // integer-sqrt boundary). The py reflect/clamp is unchanged from the column path.
+    const int32_t dfx = (int32_t)lrintf(-mxx * 65536.0f);
+    const int32_t dfy = (int32_t)lrintf(-myx * 65536.0f);
+    const int     mh2 = 2 * (mh - 1);
+    const int     ymA = stdW1 - 1;
+    for (int y = -ymA; y <= ymA; y++) {
+      int xext = (int)sqrtf((float)(r2 - y * y));
+      if (xext > stdW2) xext = stdW2;
+      int x = -xext;
+      int n = 2 * xext + 1;
+      int32_t fx = (int32_t)lrintf((stdW1 - mxx * (float)x - mxy * (float)y) * 65536.0f);
+      int32_t fy = (int32_t)lrintf((angle - myx * (float)x - myy * (float)y) * 65536.0f);
+      int cx = midPointX + x;
+      uint8_t *bp = cbuf + (((size_t)(midPointY + y) * nativeW + cx) >> 1);
+      if (cx & 1) {                                    // odd leading pixel: low nibble
+        int piy = fy >> 16;
+        if (piy < 0) piy = -piy; else if (piy >= mh) piy = mh2 - piy;
+        if (piy < 0) piy = 0; else if (piy >= mh) piy = mh - 1;
+        uint32_t pix = (uint32_t)(fx >> 16);
+        uint8_t v = (pix >= (uint32_t)mw) ? IBLACK : mbuf[piy * mw + (int)pix];
+        *bp = (uint8_t)((*bp & 0xF0) | v);
+        bp++; fx += dfx; fy += dfy; n--;
+      }
+      while (n >= 2) {                                 // two samples -> one byte store
+        int piy = fy >> 16;
+        if (piy < 0) piy = -piy; else if (piy >= mh) piy = mh2 - piy;
+        if (piy < 0) piy = 0; else if (piy >= mh) piy = mh - 1;
+        uint32_t pix = (uint32_t)(fx >> 16);
+        uint8_t a = (pix >= (uint32_t)mw) ? IBLACK : mbuf[piy * mw + (int)pix];
+        fx += dfx; fy += dfy;
+        piy = fy >> 16;
+        if (piy < 0) piy = -piy; else if (piy >= mh) piy = mh2 - piy;
+        if (piy < 0) piy = 0; else if (piy >= mh) piy = mh - 1;
+        pix = (uint32_t)(fx >> 16);
+        uint8_t b = (pix >= (uint32_t)mw) ? IBLACK : mbuf[piy * mw + (int)pix];
+        fx += dfx; fy += dfy;
+        *bp++ = (uint8_t)((a << 4) | b);
+        n -= 2;
+      }
+      if (n) {                                         // trailing even pixel: high nibble
+        int piy = fy >> 16;
+        if (piy < 0) piy = -piy; else if (piy >= mh) piy = mh2 - piy;
+        if (piy < 0) piy = 0; else if (piy >= mh) piy = mh - 1;
+        uint32_t pix = (uint32_t)(fx >> 16);
+        uint8_t v = (pix >= (uint32_t)mw) ? IBLACK : mbuf[piy * mw + (int)pix];
+        *bp = (uint8_t)((*bp & 0x0F) | (v << 4));
+      }
+    }
+  } else
+#endif
   for (int x = -stdW2; x <= stdW2; x++) {
     float pxBase = stdW1 - mxx * x;         // texture coords at logical y = 0
     float pyBase = angle - myx * x;
@@ -632,28 +729,6 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
       case 2:  base = (long)(nativeW - 1 - cx) + (long)(nativeH - 1 - ly) * nativeW; break;
       default: base = (long)ly + (long)(nativeH - 1 - cx) * nativeW; break;   // 3
     }
-#if (BOARD_C || BOARD_D) && !defined(SVG_RENDER)
-    if (canvas->packed4) {
-      // 4-bit packed canvas: write the sampled index into its nibble. The column cx has fixed
-      // parity (nativeW even), so it's the HIGH nibble (even x) or LOW (odd x) all the way down.
-      // rot is 0 on the combined panel, so dstStep = nativeW (positive).
-      uint8_t *cp    = cbuf + (base >> 1);
-      int      bstep = dstStep >> 1;
-      bool     hi    = !(cx & 1);
-      for (int y = -ymax; y <= ymax; y++) {
-        int piy = (int)py;
-        if (piy < 0) piy = -piy; else if (piy >= mh) piy = 2 * (mh - 1) - piy;
-        if (piy < 0) piy = 0; else if (piy >= mh) piy = mh - 1;
-        int pix = (int)px;
-        uint8_t v = (pix < 0 || pix >= mw) ? IBLACK : mbuf[piy * mw + pix];
-        if (hi) *cp = (*cp & 0x0F) | (v << 4);
-        else    *cp = (*cp & 0xF0) | (v & 0x0F);
-        cp += bstep;
-        px -= mxy;
-        py -= myy;
-      }
-    } else
-#endif
     {
       uint8_t *crow = cbuf + base;
       for (int y = -ymax; y <= ymax; y++) {
@@ -682,6 +757,7 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
   svgAttitudeHook(canvas);
 #endif
 
+  PFD_PROF(5, _pt);
   drawDualRadialLine(canvas, midPointX, midPointY, 0.166 * topAngle, stdW1, stdW1 + 5, IWHITE);
   drawDualRadialLine(canvas, midPointX, midPointY, 0.334 * topAngle, stdW1, stdW1 + 5, IWHITE);
   drawDualRadialLine(canvas, midPointX, midPointY, 0.5 * topAngle, stdW1, stdW1 + 10, IWHITE);
@@ -857,6 +933,7 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
   // The COMBINED build (2.8B) puts the compass on the ND directly below the PFD,
   // so the PFD suppresses its own bottom arc and reclaims that space.
   if (showCompass) drawHeadingArc(canvas, s);
+  PFD_PROF(6, _pt);
 
 /*
   float batt = batteryPercentage();
@@ -1482,13 +1559,26 @@ static void drawFlightPlan(MyCanvas8 *canvas, int cx, int cy, int rad,
 // Render the Navigation Display (rotating compass card / HSI) into `canvas`.
 // Heading is the tilt-compensated value computed in updateHeading() (IMU.ino),
 // so the card stays accurate when the unit is pitched or rolled.
+#if BOARD_D && !defined(SVG_RENDER)
+volatile unsigned long gProfNd[6];   // PROF: fill / chart / rose / hdgbox+rings / overlays / corner us
+#define ND_PROF(slot, t) do { unsigned long _n = micros(); gProfNd[slot] = _n - (t); (t) = _n; } while (0)
+#else
+#define ND_PROF(slot, t) do { (void)(t); } while (0)
+#endif
+
 void drawNavigationDisplay(MyCanvas8 *canvas, state *s) {
+#if BOARD_D && !defined(SVG_RENDER)
+  unsigned long _nt = micros();
+#else
+  unsigned long _nt = 0;
+#endif
   int width = canvas->width();
   int height = canvas->height();
   canvas->textScale = lyt::txtScale(width);   // bigger panel -> bigger text (1x at the 280 reference)
 
   canvas->setFont();
   canvas->fillScreen(IBLACK);
+  ND_PROF(0, _nt);
 
   canvas->setTextColor(IWHITE);
   canvas->setTextSize(1);
@@ -1536,6 +1626,7 @@ void drawNavigationDisplay(MyCanvas8 *canvas, state *s) {
   // Moving-map chart UNDER the compass card (clipped to the radar circle).
   drawChart(canvas, width / 2, cyc, rad, clat, clon, angle, chartRangeM, chartLod);
 #endif
+  ND_PROF(1, _nt);
 
   for (int n = 0; n < 72; n++) {
     canvas->setRotationMatrix((n * 5 - angle) * p / 180, width / 2, cyc);
@@ -1565,6 +1656,7 @@ void drawNavigationDisplay(MyCanvas8 *canvas, state *s) {
   } else
     sprintf(str, "N/A");
 
+  ND_PROF(2, _nt);
   canvas->setFont(&FreeMono9pt7b);
   // Heading box: tip at the ring top, box rising above it (ring sized so it fits).
   drawArrowNumber(canvas, str, width / 2, ringTop, lyt::scaled(48, width), hbh, 2);
@@ -1588,6 +1680,7 @@ void drawNavigationDisplay(MyCanvas8 *canvas, state *s) {
   canvas->drawLine(width / 2, height, width / 2, lyt::scaled(23, width) + ringTop, IMAGENTA);
   canvas->drawLine(width / 2, lyt::scaled(23, width) + ringTop, width / 2, ringTop, IGREY);
 
+  ND_PROF(3, _nt);
   // ---- user flight plan (yellow route + waypoint markers/names), over the map ----
 #if MAP_ENABLE
   drawFlightPlan(canvas, width / 2, cyc, rad, clat, clon, angle, chartRangeM);
@@ -1712,6 +1805,7 @@ void drawNavigationDisplay(MyCanvas8 *canvas, state *s) {
 #endif
   }
 
+  ND_PROF(4, _nt);
   // ---- GPS satellite count: LOW-SAT warning (< 5), upper-right (BOTH configs) ---
   int sc = lyt::txtScale(width);
   // Corner text (SAT count, PROXIMITY, range readout, battery) sits below the top
@@ -1788,4 +1882,5 @@ void drawNavigationDisplay(MyCanvas8 *canvas, state *s) {
 #endif
   }
 #endif
+  ND_PROF(5, _nt);
 }

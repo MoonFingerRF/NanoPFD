@@ -62,6 +62,7 @@ GFXcanvas8 generate_inc_map(int d, int sc);
 // raw 4-bit palette indices and a palette edit recolors whole frames atomically.
 #define AMO_SLOT         PRLE_STRIDE(RGB_WIDTH)
 #define AMO_PUSH_LPC     36                            // lines/push chunk (36*450=16200 <= AMO_SEND_BUF)
+#define ND_PACKED4_D     1                             // ND canvas 4-bit packed (0 = 8-bit rollback)
 
 static spi_device_handle_t gAmoSpi = nullptr;
 static inline void amoCS(bool low) { digitalWrite(AMO_CS, low ? LOW : HIGH); }
@@ -344,10 +345,13 @@ void combinedDisplayInit() {
   uint8_t *pfdBuf = (uint8_t *)heap_caps_malloc(pfdBytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   if (!pfdBuf) pfdBuf = (uint8_t *)heap_caps_malloc(pfdBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   pfd.useBuffer(pfdBuf);
-  // ND canvas -> 8-bit in PSRAM. Its map draw is COMPUTE-bound (scattered Bresenham pixels), and
-  // 4-bit nibble read-modify-writes would slow those ~2x; with the PFD out of PSRAM the ND has
-  // the PSRAM bandwidth to itself.
-  nd.useBuffer((uint8_t *)heap_caps_malloc((size_t)RGB_WIDTH * ND_CANVAS_H,
+  // ND canvas -> 4-bit PACKED in PSRAM (ND_PACKED4_D=0 rolls back to 8-bit). Halves the
+  // fillScreen memset (135->67.5 KB, measured 5.8 ms of core0) and the encode's canvas
+  // read, and the map's mapLine takes the inline putNib path instead of the virtual
+  // drawPixel. The nibble RMW on scattered map pixels is the known cost — measured on
+  // BOARD_C as a net WIN for the same trade.
+  nd.packed4 = ND_PACKED4_D;
+  nd.useBuffer((uint8_t *)heap_caps_malloc(MyCanvas8::bufBytes(RGB_WIDTH, ND_CANVAS_H, ND_PACKED4_D),
                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   gCmbPfd = &pfd;
   gCmbNd  = &nd;
@@ -380,7 +384,7 @@ void ndDrawTask(void *params) {
     unsigned long t0 = micros();
     drawNavigationDisplay(gCmbNd, &gCmbSnap);
     unsigned long t1 = micros();
-    amoEncodeRegion(gCmbNd->getBuffer(), ND_CANVAS_H, ND_TOP, gComp[gDrawBuf], gLineLen[gDrawBuf], /*packed=*/false);
+    amoEncodeRegion(gCmbNd->getBuffer(), ND_CANVAS_H, ND_TOP, gComp[gDrawBuf], gLineLen[gDrawBuf], /*packed=*/ND_PACKED4_D);
     gNdDrawUs = micros() - t0;
     gNdBlitUs = t1 - t0;                // telemetry "nd_blit=": ND draw-ONLY (encode = nd_draw - nd_blit)
     xSemaphoreGive(gNdDone);
@@ -427,10 +431,18 @@ void combinedTask(void *params) {
 
     gPfdDrawUs = tDraw - tPush;         // PFD draw + encode (core 1)
     gPfdBlitUs = tPush - t0;            // push of the previous frame
-    static int profN = 0;               // PROF: push decode-vs-QSPI split, ~1/s
-    if ((++profN & 15) == 0)
-      USBSerial.printf("prof: push=%luus dec=%luus xfer=%luus\n",
-                       gPfdBlitUs, gPushDecUs, gPfdBlitUs - gPushDecUs);
+    static int profN = 0;               // PROF: push split + PFD phase split, ~1/s
+    if ((++profN & 15) == 0) {
+      extern volatile unsigned long gProfPfd[8];
+      extern volatile unsigned long gProfNd[6];
+      unsigned long sum = 0; for (int i = 0; i < 7; i++) sum += gProfPfd[i];
+      USBSerial.printf("prof: push=%lu dec=%lu | pfd tc=%lu tapes=%lu att=%lu post=%lu enc=%lu | nd fill=%lu chart=%lu rose=%lu hdg+rings=%lu ovl=%lu corner=%lu enc=%lu\n",
+                       gPfdBlitUs, gPushDecUs,
+                       gProfPfd[0], gProfPfd[1] + gProfPfd[2] + gProfPfd[3] + gProfPfd[4],
+                       gProfPfd[5], gProfPfd[6], gPfdDrawUs - sum,
+                       gProfNd[0], gProfNd[1], gProfNd[2], gProfNd[3], gProfNd[4], gProfNd[5],
+                       gNdDrawUs - gNdBlitUs);
+    }
     unsigned long now = millis(), dt = now - prevTime; prevTime = now;
     if (dt > 0) gPfdFps = 0.9f * gPfdFps + 0.1f * (1000.0f / dt);
     vTaskDelay(1);

@@ -157,18 +157,46 @@ static inline size_t prle_encode_flat(const uint8_t *flat, int w, uint8_t *out) 
   prle__w W = { out, 0, 0 };
   int i = 0;
   while (i < w) {
-    int run = prle__runflat(flat, i, w);
-    if (run >= PRLE_MIN_RUN) { prle__emit(&W, prle__px(flat, i), run); i += run; continue; }
-    // Short stretch: gather the whole literal REGION (every following stretch < MIN_RUN)
-    // and emit it as one block copy instead of paying the finder+emit per 1-2 px stretch.
-    int j = i + run;
-    while (j < w) {
-      int r2 = prle__runflat(flat, j, w);
-      if (r2 >= PRLE_MIN_RUN) break;
-      j += r2;
+    // Find the next run >= MIN_RUN at/after pixel i by scanning BYTES for a pair of
+    // adjacent equal SOLID bytes — every run >= 6 must contain one (worst alignment:
+    // lo-nibble head + 2 solid bytes + hi-nibble tail). This keeps the busy-line scan
+    // at ~1 compare/2px with zero nibble extraction; everything before the run is one
+    // literal block (memcpy-class, see prle__wlitblk). The emitted stream is identical
+    // to the naive per-stretch encoder's (fuzz-asserted against prle_encode_idx8).
+    int runStart = -1, runEnd = 0;
+    int b = (i + 1) >> 1, bmax = w >> 1;
+    while (b + 1 < bmax) {
+      uint8_t v = flat[b];
+      if (v == flat[b + 1] && (v >> 4) == (v & 0x0F)) {
+        uint8_t c = (uint8_t)(v & 0x0F);
+        // extend LEFT byte-wise (bounded by the first full byte at/after i) + head nibble
+        int bl = b, blMin = (i + 1) >> 1;
+        while (bl > blMin && flat[bl - 1] == v) bl--;
+        int rs = 2 * bl;
+        if (rs > i && prle__px(flat, rs - 1) == c) rs--;
+        // extend RIGHT byte-wise, word-batched (the long direction), + tail nibble
+        int br = b + 2;
+        while (br < bmax && ((uintptr_t)(flat + br) & 3u) && flat[br] == v) br++;
+        if (br + 4 <= bmax && flat[br] == v) {
+          uint32_t bc = (uint32_t)v * 0x01010101u;
+          while (br + 4 <= bmax && *(const prle_u32a *)(flat + br) == bc) br += 4;
+        }
+        while (br < bmax && flat[br] == v) br++;
+        int re = 2 * br;
+        if (re < w && prle__px(flat, re) == c) re++;
+        if (re - rs >= PRLE_MIN_RUN) { runStart = rs; runEnd = re; break; }
+        b = (re + 1) >> 1;                 // 4-5 px run: stays literal, scan past it
+        continue;
+      }
+      b++;
     }
-    prle__wlitblk(&W, flat, i, j - i);
-    i = j;
+    if (runStart < 0) {                    // no run to end of line: all literal
+      prle__wlitblk(&W, flat, i, w - i);
+      break;
+    }
+    if (runStart > i) prle__wlitblk(&W, flat, i, runStart - i);
+    prle__emit(&W, prle__px(flat, runStart), runEnd - runStart);
+    i = runEnd;
   }
   return prle__wend(&W);
 }

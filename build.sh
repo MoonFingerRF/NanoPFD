@@ -14,7 +14,12 @@
 # ============================================================================
 set -e
 
+# NOFLASH=1 ./build.sh  -> compile only, never upload. IMPORTANT for board-config
+# compile checks: the port default below auto-picks the first usbmodem, which once
+# flashed BOARD_C firmware onto an attached LilyGO (wrong pins, sensors dark) during
+# a "compile check". Foreign-board firmware must never reach a connected panel.
 PORT="${1:-$(ls /dev/cu.usbmodem* 2>/dev/null | head -1)}"
+if [ -n "$NOFLASH" ]; then PORT=""; fi
 SKETCH="$(cd "$(dirname "$0")" && pwd)"
 GFX=/tmp/Arduino_GFX_fixed
 SKB=/tmp/clean_sketchbook
@@ -75,6 +80,12 @@ ln -sfn "$USERLIB/SparkFun_9DoF_IMU_Breakout_-_ICM_20948_-_Arduino_Library" \
 # --- 4. Compile + upload (PSRAM=opi is REQUIRED for the 8 MB octal PSRAM) ------
 #   PartitionScheme=custom -> the sketch's partitions.csv (7.875 MB app, no OTA) on the
 #   16 MB flash: the per-LOD pyramidal moving-map datasets don't fit the 3 MB huge_app.
-ARDUINO_DIRECTORIES_USER="$SKB" arduino-cli compile --upload \
-  --fqbn "esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=custom" \
-  --port "$PORT" "$SKETCH"
+if [ -n "$PORT" ]; then
+  ARDUINO_DIRECTORIES_USER="$SKB" arduino-cli compile --upload \
+    --fqbn "esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=custom" \
+    --port "$PORT" "$SKETCH"
+else
+  ARDUINO_DIRECTORIES_USER="$SKB" arduino-cli compile \
+    --fqbn "esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=custom" \
+    "$SKETCH"
+fi

@@ -4,11 +4,35 @@
 <g clip-path="url(#vp)">
 <g transform="translate(0 0)">
 <rect x="0" y="0" width="480" height="360" fill="#000000"/>
-<circle cx="240.5" cy="164.5" r="141.5" fill="#FFFFFF" shape-rendering="crispEdges"/>
-<circle cx="240.5" cy="164.5" r="119.5" fill="#000000" shape-rendering="crispEdges"/>
-<rect x="0" y="22" width="480" height="257" fill="#000000"/>
-<polygon points="271,279 277,303 788,279 " fill="#000000" shape-rendering="crispEdges"/>
-<polygon points="208,279 202,303 -308,279 " fill="#000000" shape-rendering="crispEdges"/>
+<rect x="209" y="280" width="5" height="1" fill="#FFFFFF"/>
+<rect x="267" y="280" width="5" height="1" fill="#FFFFFF"/>
+<rect x="209" y="281" width="10" height="1" fill="#FFFFFF"/>
+<rect x="262" y="281" width="10" height="1" fill="#FFFFFF"/>
+<rect x="209" y="282" width="16" height="1" fill="#FFFFFF"/>
+<rect x="256" y="282" width="16" height="1" fill="#FFFFFF"/>
+<rect x="209" y="283" width="63" height="1" fill="#FFFFFF"/>
+<rect x="208" y="284" width="65" height="1" fill="#FFFFFF"/>
+<rect x="208" y="285" width="65" height="1" fill="#FFFFFF"/>
+<rect x="208" y="286" width="65" height="1" fill="#FFFFFF"/>
+<rect x="208" y="287" width="65" height="1" fill="#FFFFFF"/>
+<rect x="207" y="288" width="67" height="1" fill="#FFFFFF"/>
+<rect x="207" y="289" width="67" height="1" fill="#FFFFFF"/>
+<rect x="207" y="290" width="67" height="1" fill="#FFFFFF"/>
+<rect x="206" y="291" width="69" height="1" fill="#FFFFFF"/>
+<rect x="206" y="292" width="69" height="1" fill="#FFFFFF"/>
+<rect x="206" y="293" width="69" height="1" fill="#FFFFFF"/>
+<rect x="206" y="294" width="69" height="1" fill="#FFFFFF"/>
+<rect x="205" y="295" width="71" height="1" fill="#FFFFFF"/>
+<rect x="205" y="296" width="71" height="1" fill="#FFFFFF"/>
+<rect x="205" y="297" width="71" height="1" fill="#FFFFFF"/>
+<rect x="205" y="298" width="71" height="1" fill="#FFFFFF"/>
+<rect x="204" y="299" width="73" height="1" fill="#FFFFFF"/>
+<rect x="204" y="300" width="73" height="1" fill="#FFFFFF"/>
+<rect x="207" y="301" width="67" height="1" fill="#FFFFFF"/>
+<rect x="212" y="302" width="57" height="1" fill="#FFFFFF"/>
+<rect x="217" y="303" width="47" height="1" fill="#FFFFFF"/>
+<rect x="224" y="304" width="33" height="1" fill="#FFFFFF"/>
+<rect x="240" y="305" width="1" height="1" fill="#FFFFFF"/>
 <circle cx="273.5" cy="290.5" r="11.5" fill="#FFFFFF" shape-rendering="crispEdges"/>
 <circle cx="206.5" cy="290.5" r="11.5" fill="#FFFFFF" shape-rendering="crispEdges"/>
 <circle cx="240.5" cy="295.5" r="10.5" fill="#000000" shape-rendering="crispEdges"/>
