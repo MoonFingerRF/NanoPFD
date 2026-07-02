@@ -28,7 +28,7 @@
 #include "RemoteID.h"    // FAA Remote ID (OpenDroneID) BLE + WiFi traffic receiver
 #include "map_zoom.h"    // runtime touch-zoom range/tier + field-mode state
 #include "Touch.h"       // GT911/CST226 tap reader that drives the zoom
-#include "MyCanvas8.h"   // MyCanvas8 = PackCanvas (libs/packgfx), all boards
+#include "MyCanvas8.h"   // MyCanvas8 = PackCanvas (NanoGFX library), all boards
 #include "layout.h"      // resolution-independent layout math (txtScale, etc.)
 #include "chart_data.h"  // ND moving-map data + MapProj (types needed before auto-prototypes)
 

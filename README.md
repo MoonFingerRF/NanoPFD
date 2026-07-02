@@ -82,9 +82,12 @@ arduino-cli lib install "Adafruit BNO08x" "Adafruit BMP3XX Library" \
   "Adafruit Unified Sensor" "GFX Library for Arduino" \
   "SparkFun 9DoF IMU Breakout - ICM 20948 - Arduino Library"
 
-# 3. Pick your board in config.h (exactly one of BOARD_A / BOARD_C / BOARD_D = 1)
+# 3. NanoGFX — the graphics library — as a SIBLING checkout of this repo
+git clone https://github.com/MoonFingerRF/NanoGFX ../NanoGFX
 
-# 4. Build + flash (wrapper reproduces the exact toolchain; NOFLASH=1 = compile only)
+# 4. Pick your board in config.h (exactly one of BOARD_A / BOARD_C / BOARD_D = 1)
+
+# 5. Build + flash (wrapper reproduces the exact toolchain; NOFLASH=1 = compile only)
 ./build.sh /dev/cu.usbmodemXXXX
 ```
 
@@ -128,17 +131,18 @@ ND, and the orange `PROXIMITY` flag lights when any target is heard.
 ## Under the hood (the short version)
 
 - **One graphics library for every board.** All rendering goes through
-  [`libs/packgfx`](libs/README.md): a 4-bit packed palette canvas (half the RAM — it's what
-  lets the frame canvases share internal SRAM with WiFi + BLE) whose lines live as run-lists
-  until content demotes them, so most of the frame *compresses itself while being drawn*
-  (`PackRLE`, a 15-color RLE with the 16th nibble as the run escape; provable worst case =
-  flat size).
+  [NanoGFX](https://github.com/MoonFingerRF/NanoGFX): a 4-bit packed palette canvas (half
+  the RAM — it's what lets the frame canvases share internal SRAM with WiFi + BLE) whose
+  lines live as run-lists until content demotes them, so most of the frame *compresses
+  itself while being drawn* (`PackRLE`, a 15-color RLE with the 16th nibble as the run
+  escape; provable worst case = flat size), plus dirty-band flushing — only the rows that
+  changed ever reach the panel.
 - **Two-core pipeline.** One core draws + encodes the PFD and pushes the previous frame; the
   other draws + encodes the ND — which is **skipped entirely** on frames where nothing it
   shows has changed (heading quantized to a sub-pixel 0.25°, position to ~0.3 m).
-- **Per-panel drivers stay thin**: QSPI RGB332 + per-line RLE for the AMOLED
-  ([`libs/rm690b0`](libs/rm690b0/RM690B0.h)), LCD_CAM RGB565 composite for the 2.8B, dual SPI
-  blits for the 1.69″ pair.
+- **Per-panel drivers stay thin**: split-polling QSPI RGB332 + per-line RLE for the AMOLED
+  (NanoGFX's `RM690B0`), LCD_CAM RGB565 composite for the 2.8B, dual SPI blits for the
+  1.69″ pair.
 - **The map is a per-LOD pyramid** generated offline (one dataset per zoom level, each with
   its own simplification), grid-culled so a frame only touches what's on screen, with
   segments clipped to the compass circle analytically before rasterizing.
@@ -162,8 +166,8 @@ CombinedDisplay.ino       BOARD_C (ST7701S RGB / LCD_CAM)
 CombinedDisplayAmoled.ino BOARD_D (RM690B0 QSPI AMOLED)
 Touch.cpp/.h  map_zoom.cpp/.h      touch + zoom ladder / field mode
 WebConfig.ino FlightPlan.ino FlightLog.ino RemoteID.cpp   portal, routes, log, RID
-MyCanvas8.h             binds the project canvas to libs/packgfx
-libs/                   reusable libraries: PackRLE, PackCanvas, RM690B0, SY6970
+MyCanvas8.h             binds the project canvas to the NanoGFX library
+libs/                   project-local hardware glue (SY6970 PMIC); graphics live in NanoGFX
 chart_data.h chart_cull.h          generated chart pyramid + grid cull
 tools/build_chart_data.py          chart generator   ·   tools/svggen: doc renders
 docs/                   README/portal images (generated, not hand-drawn) + portal guide

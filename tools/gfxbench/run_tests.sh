@@ -15,6 +15,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 GFX="${1:-$HOME/Documents/Arduino/libraries/Adafruit_GFX_Library}"
+NANOGFX="${NANOGFX:-$ROOT/../NanoGFX/src}"   # the NanoGFX library (sibling checkout)
 
 if [ ! -f "$GFX/Adafruit_GFX.cpp" ]; then
   echo "Adafruit_GFX not found at: $GFX" >&2
@@ -25,7 +26,7 @@ fi
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 COMMON=(-std=c++17 -DARDUINO=10819
-        -I"$ROOT" -I"$ROOT/tools/svggen/shim" -I"$GFX")
+        -I"$ROOT" -I"$NANOGFX" -I"$ROOT/tools/svggen/shim" -I"$GFX")
 
 echo "== PackRLE.h self-test =="
 g++ -std=c++17 -O2 -DPRLE_TEST_MAIN -x c++ "$HERE/PackRLE.h" -o "$TMP/prletest"

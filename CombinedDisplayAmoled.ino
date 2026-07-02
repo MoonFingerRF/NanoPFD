@@ -3,7 +3,7 @@
 //
 //  Single 450x600 (portrait) AMOLED over QSPI. COMBINED layout (PFD top, ND below)
 //  reusing drawHorizonDisplay/drawNavigationDisplay + the color_index palette.
-//  Panel + PMIC specifics live in libs/rm690b0 + libs/sy6970; the frame pipeline
+//  Panel driver + frame codec live in the NanoGFX library (PMIC in libs/sy6970); the frame pipeline
 //  (dual-mode PackCanvas draw -> PackRLE per-line streams -> decode+QSPI push)
 //  lives here.
 //
@@ -22,8 +22,8 @@
 #include "State.h"
 #include "layout.h"
 #include "map_zoom.h"
-#include "libs/packgfx/PackRLE.h"
-#include "libs/rm690b0/RM690B0.h"
+#include <NanoGFX.h>           // PackCanvas + PackRLE + PackFlush
+#include <RM690B0.h>            // NanoGFX QSPI AMOLED driver (split-polling writes)
 #include "libs/sy6970/SY6970.h"
 
 extern uint16_t color_index[];
@@ -37,7 +37,7 @@ extern volatile unsigned long gNdBlitUs;    // reused: ND draw-ONLY time (teleme
 void getState(state *out);
 GFXcanvas8 generate_inc_map(int d, int sc);
 
-// ---- panel + PMIC (libs/rm690b0, libs/sy6970) -------------------------------
+// ---- panel + PMIC (NanoGFX RM690B0, libs/sy6970) ----------------------------
 #define AMO_QSPI_HZ   80000000               // request 80; GPIO matrix caps effective ~40 MHz (clean)
 #define AMO_SEND_BUF 16384                   // pixels per QSPI chunk
 // Fixed per-line compressed slot. PackRLE's provable worst case is exactly flat-packed4
@@ -74,13 +74,12 @@ static volatile int gDrawBuf  = 0;                   // buffer the cores draw in
 static_assert(NUM_COLORS <= 15, "PackRLE reserves nibble 0xF as the RLE escape");
 static uint8_t     gIdx332[16];
 static uint16_t    gPair332[256];
-// DIRTY-BAND state: the encoded bytes of what the GLASS currently shows (the AMOLED's
-// GRAM persists, so unchanged rows never need re-sending). Owned exclusively by the
-// push (core 1); invalidated at boot and on palette rebuild (the palette is applied
-// at decode, so identical encoded bytes then decode to different glass pixels).
-static uint8_t    *gGlass      = nullptr;            // RGB_HEIGHT x AMO_SLOT (PSRAM)
-static uint16_t   *gGlassLen   = nullptr;
-static bool        gGlassValid = false;
+// DIRTY-BAND flushing is NanoGFX's PackFlush: it keeps the encoded bytes of what the
+// GLASS currently shows (the AMOLED's GRAM persists, so unchanged rows never need
+// re-sending) and hands dirty bands to amoPushBand. Owned exclusively by the push
+// (core 1); invalidated at boot and on palette rebuild (the palette is applied at
+// decode, so identical encoded bytes then decode to different glass pixels).
+static PackFlush   gFlush;
 
 // (Re)build the index->RGB332 lookup from the live RGB565 palette. Called once at init
 // and again whenever the config portal edits color_index[] (gPaletteDirty), on the render
@@ -94,7 +93,7 @@ void amoRebuildPalette() {
   for (int i = NUM_COLORS; i < 16; i++) gIdx332[i] = 0;   // incl. the 0xF escape slot
   for (int b = 0; b < 256; b++)                            // literal pair table (2 px/lookup)
     gPair332[b] = (uint16_t)(gIdx332[b >> 4] | (gIdx332[b & 0x0F] << 8));
-  gGlassValid = false;            // palette applies at decode: same encoded bytes now
+  gFlush.invalidate();            // palette applies at decode: same encoded bytes now
 }                                 // mean different glass pixels -> next push goes full
 
 // Frame encode now lives in the canvas itself (MyCanvas8::encodeFrame): lines still in
@@ -109,7 +108,7 @@ void amoRebuildPalette() {
 // PIPELINED via split polling (ramWriteStart/ramWriteEnd): chunk n's transfer runs on
 // the SPI DMA while this core decodes chunk n+1 into the OTHER bounce buffer, so the
 // push costs ~max(decode, wire) instead of decode + wire. The queued/ISR async path
-// stays off — it deadlocks on this panel (see libs/rm690b0) — this is the same polling
+// stays off — it deadlocks on this panel (see RM690B0.h) — this is the same polling
 // driver, just with CPU work moved inside each transfer's flight time.
 static unsigned long gPushDecUs = 0;                   // PROF: decode share of the push
 static int           gPushLines = 0;                   // PROF: lines actually pushed
@@ -117,7 +116,7 @@ static int           gPushLines = 0;                   // PROF: lines actually p
 // Push rows [y0, y1] of the encoded frame: set the window, then the pipelined
 // decode+wire loop (chunk n's QSPI DMA runs while this core decodes chunk n+1 into
 // the other bounce half — split polling; the queued/ISR async path deadlocks on
-// this panel, see libs/rm690b0).
+// this panel, see RM690B0.h).
 static void amoPushBand(const uint8_t *comp, const uint16_t *lineLen, int y0, int y1) {
   gAmo.setAddrWindow(0, (uint16_t)y0, RGB_WIDTH - 1, (uint16_t)y1);
   gAmo.ramBegin();
@@ -144,41 +143,16 @@ static void amoPushBand(const uint8_t *comp, const uint16_t *lineLen, int y0, in
   }
   if (inflight) gAmo.ramWriteEnd();
   gAmo.ramEnd();
-  gPushLines += y1 + 1 - y0;
 }
 
-// Push one frame, skipping rows whose ENCODED bytes match what's already on the glass.
-// Dirty rows are coalesced into bands (small clean gaps are absorbed rather than paying
-// a window-switch per fragment). Falls back to a full-frame push when the glass state
-// is unknown (boot) or wholesale recolored (palette edit).
+// Push one frame, skipping rows whose ENCODED bytes match what's already on the glass
+// (PackFlush scans, coalesces dirty rows into bands with small clean gaps absorbed,
+// and full-frame-falls-back after boot or a palette edit).
 static void amoPushCompressed(const uint8_t *comp, const uint16_t *lineLen) {
-  gPushDecUs = 0; gPushLines = 0;
-  if (!gGlassValid) {
-    amoPushBand(comp, lineLen, 0, RGB_HEIGHT - 1);
-    if (gGlass && gGlassLen) {
-      memcpy(gGlass, comp, (size_t)RGB_HEIGHT * AMO_SLOT);
-      memcpy(gGlassLen, lineLen, RGB_HEIGHT * sizeof(uint16_t));
-      gGlassValid = true;
-    }
-    return;
-  }
-  const int GAP = 8;                 // clean rows absorbed into a band (~180 us of wire)
-  int bandStart = -1, lastDirty = -1;
-  for (int y = 0; y < RGB_HEIGHT; y++) {
-    const uint8_t *ln = comp + (size_t)y * AMO_SLOT;
-    bool dirty = lineLen[y] != gGlassLen[y] ||
-                 memcmp(ln, gGlass + (size_t)y * AMO_SLOT, lineLen[y]) != 0;
-    if (dirty) {
-      memcpy(gGlass + (size_t)y * AMO_SLOT, ln, lineLen[y]);
-      gGlassLen[y] = lineLen[y];
-      if (bandStart < 0) bandStart = y;
-      lastDirty = y;
-    } else if (bandStart >= 0 && y - lastDirty > GAP) {
-      amoPushBand(comp, lineLen, bandStart, lastDirty);
-      bandStart = -1;
-    }
-  }
-  if (bandStart >= 0) amoPushBand(comp, lineLen, bandStart, lastDirty);
+  gPushDecUs = 0;
+  gPushLines = gFlush.flush(comp, lineLen, /*gap*/ 8, [&](int y0, int y1) {
+    amoPushBand(comp, lineLen, y0, y1);
+  });
 }
 
 
@@ -232,9 +206,10 @@ void combinedDisplayInit() {
   // QSPI DMA shifts chunk n out of the other (split polling — see amoPushBand).
   gBounce  = (uint8_t *)heap_caps_malloc((size_t)2 * AMO_PUSH_LPC * RGB_WIDTH,
                                          MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
-  // On-glass encoded copy for the dirty-band push (each band sets its own window).
-  gGlass    = (uint8_t *)heap_caps_malloc((size_t)RGB_HEIGHT * AMO_SLOT, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  gGlassLen = (uint16_t *)heap_caps_malloc(RGB_HEIGHT * sizeof(uint16_t), MALLOC_CAP_INTERNAL);
+  // On-glass encoded copy for PackFlush's dirty-band push (each band sets its own window).
+  gFlush.begin((uint8_t *)heap_caps_malloc((size_t)RGB_HEIGHT * AMO_SLOT, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
+               (uint16_t *)heap_caps_malloc(RGB_HEIGHT * sizeof(uint16_t), MALLOC_CAP_INTERNAL),
+               RGB_HEIGHT, AMO_SLOT);
   USBSerial.printf("AMOLED: combined %dx%d RGB332+PackRLE (slot=%d), PFD=4bit/%s, iram free=%u\n",
                    RGB_WIDTH, RGB_HEIGHT, (int)AMO_SLOT,
                    esp_ptr_internal(pfdBuf) ? "SRAM" : "PSRAM",

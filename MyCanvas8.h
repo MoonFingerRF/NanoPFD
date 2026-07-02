@@ -5,12 +5,13 @@
 #include <Fonts/FreeMono9pt7b.h>
 
 #ifndef SVG_RENDER
-// EVERY board draws on PackCanvas (libs/packgfx): an Adafruit_GFX palette canvas that
+// EVERY board draws on PackCanvas (the NanoGFX library,
+// https://github.com/MoonFingerRF/NanoGFX): an Adafruit_GFX palette canvas that
 // is 8-bit (with setRotation fast paths for panels that need a rotated canvas),
 // 4-bit packed, or 4-bit DUAL-MODE per instance. All of the packing/RLE-fusion
 // optimizations live in the library so every board (and future board) inherits
 // them; this header just binds the project's canvas name to it.
-#include "libs/packgfx/PackCanvas.h"
+#include <NanoGFX.h>
 using MyCanvas8 = PackCanvas;
 
 #else

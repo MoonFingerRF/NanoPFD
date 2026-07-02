@@ -75,6 +75,16 @@ for L in Adafruit_BMP3XX_Library Adafruit_BNO08x Adafruit_BusIO \
          Adafruit_GFX_Library Adafruit_GPS_Library Adafruit_Unified_Sensor; do
   ln -sfn "$USERLIB/$L" "$SKB/libraries/$L"
 done
+# NanoGFX — the graphics library (PackCanvas / PackRLE / PackFlush / RM690B0).
+# A sibling checkout is the source of truth: clone it next to this repo if missing
+#   git clone https://github.com/MoonFingerRF/NanoGFX "$SKETCH/../NanoGFX"
+NANOGFX_DIR="${NANOGFX_DIR:-$SKETCH/../NanoGFX}"
+if [ ! -f "$NANOGFX_DIR/src/NanoGFX.h" ]; then
+  echo "NanoGFX not found at $NANOGFX_DIR — clone MoonFingerRF/NanoGFX there (or set NANOGFX_DIR)" >&2
+  exit 1
+fi
+ln -sfn "$NANOGFX_DIR" "$SKB/libraries/NanoGFX"
+
 # ICM-20948 (GY-912) runs on its on-chip DMP (ICM.ino) -> SparkFun lib, which MUST
 # have DMP support enabled (#define ICM_20948_USE_DMP in src/util/ICM_20948_C.h).
 ln -sfn "$USERLIB/SparkFun_9DoF_IMU_Breakout_-_ICM_20948_-_Arduino_Library" \

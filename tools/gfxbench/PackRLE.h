@@ -1,2 +1,2 @@
-// canonical copy lives at libs/packgfx/PackRLE.h
-#include "../../libs/packgfx/PackRLE.h"
+// canonical copy lives in the NanoGFX library (sibling checkout)
+#include "../../../NanoGFX/src/PackRLE.h"
