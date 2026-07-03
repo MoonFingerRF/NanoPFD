@@ -29,9 +29,9 @@
 #include "map_zoom.h"    // runtime touch-zoom range/tier + field-mode state
 #include "Touch.h"       // GT911/CST226 tap reader that drives the zoom
 #include "MyCanvas8.h"   // MyCanvas8 = PackCanvas (NanoGFX library), all boards
-#if !COMBINED_DISPLAY
-#include <ST7789.h>      // NanoGFX SPI panel driver (split-polling writes)
-#endif
+#include <ST7789.h>      // NanoGFX SPI panel driver (BOARD_A panels + PipeBench);
+                         // included unconditionally so Arduino's auto-generated
+                         // prototypes (emitted before later .ino includes) see the type
 #include "layout.h"      // resolution-independent layout math (txtScale, etc.)
 #include "chart_data.h"  // ND moving-map data + MapProj (types needed before auto-prototypes)
 
@@ -494,7 +494,7 @@ void setup(void) {
   }
 #endif
 
-#if COMBINED_DISPLAY
+#if COMBINED_DISPLAY && !PIPE_BENCH
   combinedDisplayInit();   // bring up the RGB panel before the tasks start (so the
                            // ST7701/expander I2C traffic can't race the sensor task)
 #endif
@@ -502,7 +502,11 @@ void setup(void) {
   touchInit();             // GT911/CST226 reset + start (AFTER the expander is up; no-op on BOARD_A)
 
   xTaskCreatePinnedToCore(sensorTask, "sensors", STACK_SENSORS, NULL, PRIO_SENSORS, NULL, CORE_SENSORS);
-#if COMBINED_DISPLAY
+#if PIPE_BENCH
+  void pipeBenchInit();
+  pipeBenchInit();         // BOARD_A/C pipeline bench on this hardware (PipeBench.ino);
+                           // the AMOLED pipeline is NOT started — panel stays dark
+#elif COMBINED_DISPLAY
   xTaskCreatePinnedToCore(combinedTask, "combined", STACK_PFD, NULL, PRIO_PFD, NULL, CORE_PFD);
 #else
   xTaskCreatePinnedToCore(pfdTask,    "pfd",     STACK_PFD,     NULL, PRIO_PFD,     NULL, CORE_PFD);

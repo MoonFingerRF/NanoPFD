@@ -483,6 +483,10 @@ extern volatile float gBaroInHg;
 #define ALWAYS_ON_MODE   1
 
 // ---- Debug -----------------------------------------------------------------
+// PIPE_BENCH (BOARD_D only): run another board's display pipeline on this
+// hardware for real timing — 1 = BOARD_A (phantom ST7789s on free pins),
+// 2 = BOARD_C (PSRAM framebuffer). 0 = normal. See PipeBench.ino.
+#define PIPE_BENCH         0
 #define DEBUG_SERIAL       1     // 1 = stream fps / battery telemetry over USB
 #define DEBUG_PRINT_MS     500   // telemetry interval
 
