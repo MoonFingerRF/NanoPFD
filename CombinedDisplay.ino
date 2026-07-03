@@ -221,7 +221,13 @@ void combinedDisplayInit() {
       /*hsync_polarity*/ 1, RGB_HSYNC_FRONT, RGB_HSYNC_PULSE, RGB_HSYNC_BACK,
       /*vsync_polarity*/ 1, RGB_VSYNC_FRONT, RGB_VSYNC_PULSE, RGB_VSYNC_BACK,
       RGB_PCLK_NEG, RGB_PCLK_HZ, /*useBigEndian*/ false,
-      /*de_idle_high*/ 0, /*pclk_idle_high*/ 0, /*bounce_px*/ (size_t)(10 * RGB_HEIGHT));
+      // DIRECT GDMA SCANOUT (bounce_px 0): the LCD DMA reads the PSRAM framebuffer
+      // itself — no bounce buffers, so the CPU refill memcpy (~half of core 1 at
+      // 12 MHz!) disappears entirely. The old bring-up needed bounce because the
+      // full-screen composite hammered PSRAM and the scan underran; the dirty-row
+      // pipeline freed that bandwidth. If line drift returns under motion, set
+      // RGB_BOUNCE_LINES back to 10.
+      /*de_idle_high*/ 0, /*pclk_idle_high*/ 0, /*bounce_px*/ (size_t)(RGB_BOUNCE_LINES * RGB_HEIGHT));
 
   gRgb = new Arduino_RGB_Display(RGB_WIDTH, RGB_HEIGHT, panel, 0, /*auto_flush*/ false,
                                  /*bus*/ nullptr, /*rst*/ GFX_NOT_DEFINED,

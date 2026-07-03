@@ -49,8 +49,8 @@
 //  Enable exactly ONE board.
 // ============================================================================
 #define BOARD_A 0
-#define BOARD_C 0
-#define BOARD_D 1
+#define BOARD_C 1
+#define BOARD_D 0
 
 #if (BOARD_A + BOARD_C + BOARD_D) != 1
 #error "Enable exactly one board (BOARD_A, BOARD_C, or BOARD_D) in config.h"
@@ -167,7 +167,20 @@
 // ---- RGB panel geometry + timing (portrait) --------------------------------
 #define RGB_WIDTH       480
 #define RGB_HEIGHT      640
-#define RGB_PCLK_HZ      9000000   // 9 MHz (~21 Hz refresh): flicker-free peak. Tested 8 MHz with the
+// 12 MHz -> ~28 Hz panel refresh, DIRECT GDMA scanout. The eyes-on-tuned sweet
+// spot: at 12 MHz the scan takes 24 MB/s of PSRAM and the renderer keeps
+// 45-54 fps with ~1-3 ms flushes; at 14 MHz frames start bus-choking (render
+// oscillates 21<->39 fps); at 16 MHz the scan saturates the bus and the
+// renderer starves at ~20 fps even quiescent. History: 9 MHz (21 Hz) was the
+// old bounce-mode ceiling — bounce refill was CPU memcpy on the render core
+// (~half of core 1!), which direct GDMA eliminates entirely.
+#define RGB_PCLK_HZ     12000000
+// LCD scan mode: 0 = DIRECT GDMA from the PSRAM framebuffer (no CPU refill —
+// frees ~half of core 1 at 12 MHz); N = bounce-buffer mode with N lines per
+// bounce (the CPU memcpys PSRAM->internal at scan rate — the pre-dirty-row
+// pipeline needed this to avoid underruns; kept as the fallback).
+#define RGB_BOUNCE_LINES 0
+#define RGB_PCLK_HZ_OLD  9000000   // 9 MHz (~21 Hz refresh): flicker-free peak. Tested 8 MHz with the
                                    // dense 4-bit render -> only +0.2 fps (the render is bus-bound on its
                                    // OWN PSRAM ops, not just the LCD scan) and 18.7 Hz risks flicker, so
                                    // 9 MHz stays. Lowering further is not the path to higher fps here.
@@ -491,6 +504,7 @@ extern volatile float gBaroInHg;
 // trajectory after the real sensor reads — every frame differs, so fps numbers are
 // the honest all-moving case. Combine with PIPE_BENCH for the A/C pipelines.
 #define BENCH_MOTION       0
+#define SHOW_FPS           1     // 1 = on-screen fps counter left of the ND heading box
 #define DEBUG_SERIAL       1     // 1 = stream fps / battery telemetry over USB
 #define DEBUG_PRINT_MS     500   // telemetry interval
 

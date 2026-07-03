@@ -1937,6 +1937,20 @@ void drawNavigationDisplay(MyCanvas8 *canvas, state *s) {
   canvas->setFont(&FreeMono9pt7b);
   // Heading box: tip at the ring top, box rising above it (ring sized so it fits).
   drawArrowNumber(canvas, str, width / 2, ringTop, lyt::scaled(48, width), hbh, 2);
+#if SHOW_FPS && !defined(SVG_RENDER)
+  {                                        // on-screen render-loop fps (diagnostic):
+    extern float gPfdFps;                  // value refreshes whenever the ND redraws
+    char fpsS[8];
+    snprintf(fpsS, sizeof fpsS, "%d", (int)lrintf(gPfdFps));
+    canvas->setFont();
+    canvas->setTextSize(1);
+    canvas->setTextColor(IGREEN);
+    drawText(canvas, fpsS, width / 2 - lyt::scaled(48, width) / 2 - lyt::scaled(4, width),
+             ringTop - hbh / 2, lyt::HR, lyt::VC);
+    canvas->setFont(&FreeMono9pt7b);
+    canvas->setTextColor(IWHITE);
+  }
+#endif
 
   canvas->drawCircle(width / 2, cyc, rad, IWHITE);
   canvas->drawCircle(width / 2, cyc, rad * 3 / 4, IGREY);
