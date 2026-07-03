@@ -45,6 +45,14 @@ unsigned long imu_last_data  = 0;   // millis() of the last valid sensor event
 // Heading now comes from the fused ROTATION_VECTOR (9-axis accel+gyro+mag, the
 // BNO's internal Kalman) instead of the raw magnetometer, which is far quieter.
 bool setIMUReports() {
+  // PRIME the Adafruit callback's _sensor_value pointer FIRST. sh2_setCalConfig /
+  // enableReport below pump the SH2 receive queue, and any sensor event that arrives
+  // during config is decoded straight into _sensor_value — which is NULL until the
+  // first getSensorEvent(). A BNO holding a queued event at init (seen on the dual-
+  // display board after an IMU swap) then stores through null: StoreProhibited deep
+  // in sh2_decodeSensorEvent, boot-looping the whole board. One getSensorEvent points
+  // _sensor_value at our global buffer so a config-time event decodes harmlessly.
+  bno08x.getSensorEvent(&sensorValue);
   // Make sure the BNO keeps calibrating accel/gyro/mag in the background. We do NOT
   // save its cal — the BNO stores and reloads its own DCD across power cycles.
   sh2_setCalConfig(SH2_CAL_ACCEL | SH2_CAL_GYRO | SH2_CAL_MAG);

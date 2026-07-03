@@ -224,6 +224,16 @@ static void tftRebuildPalette() {
   }
 }
 
+// Prefer internal SRAM (fast draw target), fall back to PSRAM only if internal is
+// exhausted — so the display buffers live in SRAM on a normal boot but a marginal
+// boot (e.g. a transient during radio bring-up) degrades to PSRAM instead of a
+// null buffer / black screen. Never returns null unless PSRAM is also full.
+static void *allocPref(size_t bytes) {
+  void *p = heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (!p) p = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  return p;
+}
+
 // Decode + push rows [y0, y1] of an encoded frame to a panel: per chunk, decode
 // PackRLE rows into one bounce half while the previous chunk rides the SPI DMA
 // (split polling — see NanoGFX ST7789/RM690B0).
@@ -312,16 +322,19 @@ void pfdTask(void *params) {
   static MyCanvas8 canvas(SCREEN1_WIDTH, SCREEN1_HEIGHT, false);
   canvas.packed4 = true;
   canvas.dualMode = true;
-  canvas.useBuffer((uint8_t *)heap_caps_malloc(
-      MyCanvas8::bufBytes(SCREEN1_WIDTH, SCREEN1_HEIGHT, true), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+  canvas.useBuffer((uint8_t *)allocPref(MyCanvas8::bufBytes(SCREEN1_WIDTH, SCREEN1_HEIGHT, true)));
   const size_t SLOT = canvas.lineSlotBytes();
 
   // The pitch-ladder texture is expensive to build, so generate it once and
   // sample it every frame inside drawHorizonDisplay().
   GFXcanvas8 inc_map = generate_inc_map(0.6 * canvas.height(), lyt::txtScale(canvas.width()));
 
+  // comp (the encoded frame, NOT a canvas) -> PSRAM: it's read sequentially by the
+  // decode, so it gains nothing from internal SRAM and must not compete with the
+  // CANVAS + the three radios for it. The canvas (the random-access draw target)
+  // is what stays in SRAM.
   static uint8_t  *comp   = (uint8_t *)heap_caps_malloc((size_t)SCREEN1_HEIGHT * canvas.lineSlotBytes(),
-                                                        MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+                                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   static uint16_t *lens   = (uint16_t *)heap_caps_malloc(SCREEN1_HEIGHT * sizeof(uint16_t), MALLOC_CAP_INTERNAL);
   static uint32_t *hash   = (uint32_t *)heap_caps_malloc(SCREEN1_HEIGHT * sizeof(uint32_t), MALLOC_CAP_INTERNAL);
   static uint8_t  *bounce = (uint8_t *)heap_caps_malloc((size_t)2 * (TFT_PUSH_LPC * SCREEN1_WIDTH * 2 + 4),
@@ -329,6 +342,9 @@ void pfdTask(void *params) {
   gPfdFlush.beginHashed((uint32_t *)heap_caps_malloc(SCREEN1_HEIGHT * sizeof(uint32_t), MALLOC_CAP_INTERNAL),
                         (uint16_t *)heap_caps_malloc(SCREEN1_HEIGHT * sizeof(uint16_t), MALLOC_CAP_INTERNAL),
                         SCREEN1_HEIGHT);
+  USBSerial.printf("[PFD] canvas=%p(%s) comp=%p bounce=%p | iram=%u\n",
+                   canvas.rawBuffer(), esp_ptr_internal(canvas.rawBuffer()) ? "SRAM" : "PSRAM", comp, bounce,
+                   (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 
   tftRebuildPalette();
   gPfdTft.begin(SPI2_HOST, ST7789::Pins{ LCD_DC, LCD_CS, LCD_SCK, LCD_MOSI, LCD_RST, LCD_BL },
@@ -378,10 +394,17 @@ void ndTask(void *params) {
   static MyCanvas8 nd(SCREEN2_WIDTH, SCREEN2_HEIGHT, false);
   nd.packed4 = true;
   nd.dualMode = true;
+  // ND (map/compass) canvas -> PSRAM. It ALLOCATES fine in SRAM (both canvases fit
+  // with ~80 KB to spare), but running it there reliably tripped the Interrupt WDT on
+  // core 0 — the ND draw+encode+push loop, sped up by the SRAM canvas, starves the
+  // core's ISR budget. PSRAM keeps it stable; the ND is the slower free-running map
+  // anyway, so it costs nothing perceptible. The PFD canvas (the fast path) stays SRAM.
   nd.useBuffer((uint8_t *)heap_caps_malloc(
       MyCanvas8::bufBytes(SCREEN2_WIDTH, SCREEN2_HEIGHT, true), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   const size_t SLOT = nd.lineSlotBytes();
 
+  // comp (encoded frame, not a canvas) -> PSRAM: sequential access, must not compete
+  // with the canvas + radios for internal SRAM.
   static uint8_t  *comp = (uint8_t *)heap_caps_malloc((size_t)SCREEN2_HEIGHT * SLOT,
                                                       MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   static uint16_t *lens = (uint16_t *)heap_caps_malloc(SCREEN2_HEIGHT * sizeof(uint16_t), MALLOC_CAP_INTERNAL);
@@ -394,6 +417,9 @@ void ndTask(void *params) {
   gNdFlush.beginHashed((uint32_t *)heap_caps_malloc(SCREEN2_HEIGHT * sizeof(uint32_t), MALLOC_CAP_INTERNAL),
                        (uint16_t *)heap_caps_malloc(SCREEN2_HEIGHT * sizeof(uint16_t), MALLOC_CAP_INTERNAL),
                        SCREEN2_HEIGHT);
+  USBSerial.printf("[ND] canvas=%p(%s) | iram=%u\n", nd.rawBuffer(),
+                   esp_ptr_internal(nd.rawBuffer()) ? "SRAM" : "PSRAM",
+                   (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
   gNdTft.begin(SPI3_HOST, ST7789::Pins{ LCD2_DC, LCD2_CS, LCD2_SCK, LCD2_MOSI, LCD2_RST, LCD2_BL },
                LCD2_SPI_SPEED, (uint32_t)TFT_PUSH_LPC * SCREEN2_WIDTH * 2 * 16 + 8,
                /*ips*/ true, /*colmod RGB444*/ 0x53);
