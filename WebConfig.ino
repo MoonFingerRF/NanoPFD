@@ -299,11 +299,16 @@ static void cfgHandleFlog() {
       return;                                     // the client reloads from scratch
     }
     j0 = cnt - (hsnap - since);                   // tail after the client's cursor
+  } else if (cfgServer.hasArg("tail")) {
+    // ?tail=N -> just the last N samples (the viewer's selected time range): the
+    // client fetches only what it will display instead of the whole 30-min ring.
+    uint32_t want = (uint32_t)cfgServer.arg("tail").toInt();
+    if (want > 0 && want < cnt) j0 = cnt - want;
   }
   cfgServer.setContentLength(CONTENT_LENGTH_UNKNOWN);        // chunked
   cfgServer.send(200, "application/json", "");
   String head = "{\"hz\":10,\"gen\":" + String(flightLogGen()) +
-                ",\"head\":" + String(hsnap) + ",\"secs\":" + String(cnt / 10) +
+                ",\"head\":" + String(hsnap) + ",\"secs\":" + String((cnt - j0) / 10) +
                 ",\"tend\":" + String(flightLogLastEpochSec()) + ",\"tsrc\":" + String((int)flightLogTimeSrc()) + ",";
   head += "\"maxgs\":" + String(gFlogMaxGs, 1) + ",\"maxasi\":" + String(gFlogMaxAsi, 1) +
           ",\"maxalt\":" + String((int)gFlogMaxAlt) + ",\"maxg\":" + String(gFlogMaxG, 2) + ",";

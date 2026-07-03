@@ -326,8 +326,13 @@ void pfdTask(void *params) {
   const size_t SLOT = canvas.lineSlotBytes();
 
   // The pitch-ladder texture is expensive to build, so generate it once and
-  // sample it every frame inside drawHorizonDisplay().
+  // sample it every frame inside drawHorizonDisplay(). Route it to PSRAM (as BOARD_C/D
+  // do) — it's a read-only source texture, not a display canvas, and keeping it out of
+  // internal SRAM is what leaves room for the WiFi AP + both RID radios to init on
+  // BOARD_A (internal is shared and tight once the display canvas is in SRAM).
+  heap_caps_malloc_extmem_enable(8 * 1024);
   GFXcanvas8 inc_map = generate_inc_map(0.6 * canvas.height(), lyt::txtScale(canvas.width()));
+  heap_caps_malloc_extmem_enable(256 * 1024);
 
   // comp (the encoded frame, NOT a canvas) -> PSRAM: it's read sequentially by the
   // decode, so it gains nothing from internal SRAM and must not compete with the

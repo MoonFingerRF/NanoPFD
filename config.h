@@ -504,7 +504,6 @@ extern volatile float gBaroInHg;
 // trajectory after the real sensor reads — every frame differs, so fps numbers are
 // the honest all-moving case. Combine with PIPE_BENCH for the A/C pipelines.
 #define BENCH_MOTION       0
-#define SHOW_FPS           1     // 1 = on-screen fps counter left of the ND heading box
 #define DEBUG_SERIAL       1     // 1 = stream fps / battery telemetry over USB
 #define DEBUG_PRINT_MS     500   // telemetry interval
 

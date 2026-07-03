@@ -1937,20 +1937,6 @@ void drawNavigationDisplay(MyCanvas8 *canvas, state *s) {
   canvas->setFont(&FreeMono9pt7b);
   // Heading box: tip at the ring top, box rising above it (ring sized so it fits).
   drawArrowNumber(canvas, str, width / 2, ringTop, lyt::scaled(48, width), hbh, 2);
-#if SHOW_FPS && !defined(SVG_RENDER)
-  {                                        // on-screen render-loop fps (diagnostic):
-    extern float gPfdFps;                  // value refreshes whenever the ND redraws
-    char fpsS[8];
-    snprintf(fpsS, sizeof fpsS, "%d", (int)lrintf(gPfdFps));
-    canvas->setFont();
-    canvas->setTextSize(1);
-    canvas->setTextColor(IGREEN);
-    drawText(canvas, fpsS, width / 2 - lyt::scaled(48, width) / 2 - lyt::scaled(4, width),
-             ringTop - hbh / 2, lyt::HR, lyt::VC);
-    canvas->setFont(&FreeMono9pt7b);
-    canvas->setTextColor(IWHITE);
-  }
-#endif
 
   canvas->drawCircle(width / 2, cyc, rad, IWHITE);
   canvas->drawCircle(width / 2, cyc, rad * 3 / 4, IGREY);
@@ -2099,9 +2085,11 @@ void drawNavigationDisplay(MyCanvas8 *canvas, state *s) {
   ND_PROF(4, _nt);
   // ---- GPS satellite count: LOW-SAT warning (< 5), upper-right (BOTH configs) ---
   int sc = lyt::txtScale(width);
-  // Corner text (SAT count, PROXIMITY, range readout, battery) sits below the top
-  // edge — shifted down ~2 lines so it clears the heading box / top of the radar.
-  int satY = lyt::scaled(4, width) + 18 * sc;
+  // Corner text (SAT/GPS count, PROXIMITY, range/zoom readout, battery) sits below the
+  // top edge — shifted down ~2 lines so it clears the heading box / top of the radar.
+  // The dual display (BOARD_A) has rounded corners, so nudge all four down 5 px more
+  // to clear them (the combined RGB/AMOLED panels are square).
+  int satY = lyt::scaled(4, width) + 18 * sc + (COMBINED_DISPLAY ? 0 : 5);
   if (s->sats < 5) {
     canvas->setRotationMatrix();          // identity for this static label
     canvas->setFont();

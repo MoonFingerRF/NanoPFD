@@ -38,11 +38,15 @@ font-weight:700;letter-spacing:2px;cursor:pointer;margin-top:2px}.save:active{fi
 .st{text-align:center;color:var(--gn);min-height:20px;margin-top:10px;letter-spacing:1px}
 .u{color:var(--gy);font-size:11px;margin-left:6px}
 .tb.pri{flex:1 1 0;font-size:13px;padding:12px 4px}
-.dd{position:relative;flex:0 0 auto}
+.dd{position:relative;flex:0 0 auto;align-self:stretch}
+#setBtn{height:100%;width:44px;padding:0;font-size:22px;line-height:1;display:flex;align-items:center;justify-content:center;box-sizing:border-box}
 .ddm{position:absolute;right:0;top:112%;background:#11161b;border:1px solid var(--ln);border-radius:7px;padding:4px;z-index:9;display:none;min-width:132px}
 .ddm.show{display:block}
 .ddi{display:block;width:100%;text-align:left;background:none;border:0;color:var(--fg);padding:9px 10px;font:inherit;font-size:12px;cursor:pointer;border-radius:5px}
 .ddi:active{background:#1b2228}
+.rng{display:flex;gap:4px;margin:2px 0 9px}
+.rb{flex:1;background:#11161b;color:var(--gy);border:1px solid var(--ln);border-radius:6px;padding:7px 2px;font:inherit;font-size:11px;cursor:pointer}
+.rb.on{background:var(--sky);color:#001014;border-color:var(--sky);font-weight:700}
 .plt{width:100%;height:96px;background:#06090c;border:1px solid var(--ln);border-radius:7px;display:block;margin-bottom:7px;touch-action:none}
 .plabel{font-size:10px;color:var(--gy);letter-spacing:1px;text-transform:uppercase;margin:2px 0}
 .wp{display:flex;gap:6px;align-items:center;padding:5px 0;border-bottom:1px solid var(--ln)}
@@ -113,6 +117,10 @@ canvas#pmap{width:100%;height:280px;background:#06090c;border:1px solid var(--ln
 <div class=mc><div class=ml>Max altitude</div><div class=mv id=mxalt>&ndash;</div></div>
 <div class=mc><div class=ml>Max g</div><div class=mv id=mxg>&ndash;</div></div></div></div>
 <div class=c><h2>History <span class=u id=logdur></span></h2>
+<div class=rng id=rng>
+<button class=rb data-s=60>1m</button><button class=rb data-s=300>5m</button>
+<button class="rb on" data-s=900>15m</button><button class=rb data-s=1800>30m</button>
+<button class=rb data-s=0>All</button></div>
 <div id=plots>
 <div class=plabel>GPS speed &middot; kt</div><canvas class=plt data-m=0></canvas>
 <div class=plabel>Airspeed &middot; mph</div><canvas class=plt data-m=1></canvas>
@@ -199,7 +207,8 @@ function save(){var q='oriV='+($('v').checked?1:0)+'&oriR='+($('r').checked?1:0)
 +'&pass='+encodeURIComponent($('pw').value);
 for(var i=0;i<PAL.length;i++){var e=$('pal'+i);if(e)q+='&pal'+i+'='+encodeURIComponent(e.value)}
 ap(q).then(function(r){if(r.ok)delete $('pw').dataset.d;flash(r.ok?'✓ saved':'error')})}
-var LOG=null,v0=0,v1=0;
+var LOG=null,v0=0,v1=0,gRange=900;   // gRange = seconds the viewer shows (0 = all)
+function winSamples(){return gRange>0?gRange*10:1e9}   // sample count for the selected range
 function fmtT(s){var m=Math.floor(s/60),x=Math.round(s%60);return m+':'+(x<10?'0':'')+x}
 function z2(x){return(x<10?'0':'')+x}
 function fmtClock(e){var d=new Date(e*1000);return z2(d.getUTCHours())+':'+z2(d.getUTCMinutes())+':'+z2(d.getUTCSeconds())}
@@ -208,8 +217,14 @@ function epAt(k){return LOG.tend-LOG.secs*(LOG.n-1-k)/(LOG.n>1?LOG.n-1:1)}  // U
 function logHUD(){$('mxgs').textContent=LOG.maxgs.toFixed(0)+' kt';$('mxasi').textContent=LOG.maxasi.toFixed(0)+' mph';
 $('mxalt').textContent=LOG.maxalt+' ft';$('mxg').textContent=LOG.maxg.toFixed(2)+' g';
 $('logdur').textContent='last '+fmtT(LOG.secs)+(useUTC()?' · '+fmtClock(LOG.tend)+'Z':' · no GPS time')+' · live'}
-function loadLog(){fetch('/flog').then(function(r){return r.json()}).then(function(d){LOG=d;
-logHUD();v0=0;v1=d.n;drawPlot();logPollStart()})}
+function loadLog(){var q=gRange>0?('/flog?tail='+(gRange*10)):'/flog';   // fetch only the range
+fetch(q).then(function(r){return r.json()}).then(function(d){LOG=d;
+v1=d.n;v0=Math.max(0,v1-winSamples());   // show the last <range>, pinned to the latest sample
+logHUD();drawPlot();logPollStart()})}
+function setRange(sec,btn){gRange=sec;
+var rb=document.querySelectorAll('#rng .rb');
+for(var i=0;i<rb.length;i++)rb[i].classList.toggle('on',rb[i]===btn);
+loadLog()}   // refetch only the newly-needed data + reset the window to the range
 // Live updates: poll once a second for ONLY the samples after the head counter we
 // already hold. The cursor is the DEVICE's monotonic sample counter, never a clock —
 // a phone whose time disagrees with the device (or GPS) can't request a wrong window,
@@ -223,13 +238,15 @@ fetch('/flog?since='+since).then(function(r){return r.json()}).then(function(d){
 if(LOG!==L||LOG.head!==since)return;                       // stale: reload or overlapping poll won
 if(d.resync||d.head<LOG.head||d.gen!==LOG.gen)return loadLog();
 var k=d.n||0;
-if(k>0){var atFit=(v0<=0&&v1>=LOG.n-0.5);
+if(k>0){var pinned=(v1>=LOG.n-0.5),win=v1-v0;   // right edge at latest = follow the tail (any zoom)
 LOG.gs=LOG.gs.concat(d.gs);LOG.asi=LOG.asi.concat(d.asi);LOG.alt=LOG.alt.concat(d.alt);LOG.g=LOG.g.concat(d.g);
 LOG.n+=k;
-var drop=LOG.n-18000;                                       // cap at the device's 30-min ring
+// keep only the range (+2 min pan headroom) in memory, or the full ring for 'All'
+var cap=gRange>0?Math.min(18000,winSamples()+1200):18000;
+var drop=LOG.n-cap;
 if(drop>0){LOG.gs.splice(0,drop);LOG.asi.splice(0,drop);LOG.alt.splice(0,drop);LOG.g.splice(0,drop);
 LOG.n-=drop;v0-=drop;v1-=drop;if(v0<0)v0=0;if(v1<1)v1=1}
-if(atFit){v0=0;v1=LOG.n}
+if(pinned){v1=LOG.n;v0=v1-win;if(v0<0)v0=0}   // scroll right, PRESERVING the zoom width
 drawPlot()}
 LOG.head=d.head;LOG.tend=d.tend;LOG.tsrc=d.tsrc;LOG.secs=LOG.n/10;
 LOG.maxgs=d.maxgs;LOG.maxasi=d.maxasi;LOG.maxalt=d.maxalt;LOG.maxg=d.maxg;
@@ -252,9 +269,16 @@ for(var m=0;m<pl.length;m++)drawOne(pl[m],a[m],COL[m],dcs[m]);
 var i0=Math.max(0,Math.floor(v0)),i1=Math.min(LOG.n,Math.ceil(v1)),U=useUTC();
 function tlab(k){return U?fmtClock(epAt(k)):fmtT(k/LOG.n*LOG.secs)}
 $('plbl').textContent=(U?tlab(i0)+' – '+tlab(i1-1)+' UTC':fmtT(i0/LOG.n*LOG.secs)+'-'+fmtT(i1/LOG.n*LOG.secs))}
-$('zin').onclick=function(){var c=(v0+v1)/2,r=(v1-v0)/4;v0=c-r;v1=c+r;drawPlot()};
-$('zout').onclick=function(){var c=(v0+v1)/2,r=v1-v0;v0=c-r;v1=c+r;drawPlot()};
+// Zoom keeps the RIGHT edge pinned when we're viewing the latest data (so + / - while
+// following the tail stays on the tail and keeps auto-scrolling); otherwise it zooms
+// about the centre.
+function zoomBy(f){if(!LOG)return;var pinned=(v1>=LOG.n-0.5),win=(v1-v0)*f;
+if(pinned){v1=LOG.n;v0=v1-win}else{var c=(v0+v1)/2;v0=c-win/2;v1=c+win/2}drawPlot()}
+$('zin').onclick=function(){zoomBy(0.5)};
+$('zout').onclick=function(){zoomBy(2)};
 $('zall').onclick=function(){v0=0;v1=LOG.n;drawPlot()};
+(function(){var rb=document.querySelectorAll('#rng .rb');
+for(var i=0;i<rb.length;i++)rb[i].onclick=function(){setRange(+this.dataset.s,this)}})();
 (function(){var P={},panX=0,lastD=0,panning=false;
 function ax(cv){
 cv.addEventListener('pointerdown',function(e){P[e.pointerId]=e.clientX;cv.setPointerCapture(e.pointerId);

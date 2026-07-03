@@ -1,0 +1,1 @@
+{"version":"0.0.1","configurations":[{"name":"portal-preview","runtimeExecutable":"python3","runtimeArgs":["-m","http.server","8137","--directory","/private/tmp/claude-501/-Users-owner-Documents-Claude-Playground/f386e5f5-eeba-4120-a53b-7445d81f6abf/scratchpad"],"port":8137}]}
