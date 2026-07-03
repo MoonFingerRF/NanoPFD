@@ -122,10 +122,10 @@ canvas#pmap{width:100%;height:280px;background:#06090c;border:1px solid var(--ln
 <button class="rb on" data-s=900>15m</button><button class=rb data-s=1800>30m</button>
 <button class=rb data-s=0>All</button></div>
 <div id=plots>
-<div class=plabel>GPS speed &middot; kt</div><canvas class=plt data-m=0></canvas>
-<div class=plabel>Airspeed &middot; mph</div><canvas class=plt data-m=1></canvas>
-<div class=plabel>Altitude &middot; ft</div><canvas class=plt data-m=2></canvas>
-<div class=plabel>Load factor &middot; g</div><canvas class=plt data-m=3></canvas></div>
+<div class=pg data-m=0><div class=plabel>GPS speed &middot; kt</div><canvas class=plt data-m=0></canvas></div>
+<div class=pg data-m=1><div class=plabel>Airspeed &middot; mph</div><canvas class=plt data-m=1></canvas></div>
+<div class=pg data-m=2><div class=plabel>Altitude &middot; ft</div><canvas class=plt data-m=2></canvas></div>
+<div class=pg data-m=3><div class=plabel>Load factor &middot; g</div><canvas class=plt data-m=3></canvas></div></div>
 <div class=pc><button class=pb id=zout>&minus;</button><button class=pb id=zin>+</button>
 <button class=pb id=zall>fit</button><span class=u id=plbl></span></div>
 <div class=hint>Drag to pan &middot; pinch or &minus;/+ to zoom the time axis</div></div>
@@ -214,8 +214,13 @@ function z2(x){return(x<10?'0':'')+x}
 function fmtClock(e){var d=new Date(e*1000);return z2(d.getUTCHours())+':'+z2(d.getUTCMinutes())+':'+z2(d.getUTCSeconds())}
 function useUTC(){return LOG&&LOG.tsrc==2&&LOG.tend>0}            // GPS time acquired?
 function epAt(k){return LOG.tend-LOG.secs*(LOG.n-1-k)/(LOG.n>1?LOG.n-1:1)}  // UTC sec at point k
-function logHUD(){$('mxgs').textContent=LOG.maxgs.toFixed(0)+' kt';$('mxasi').textContent=LOG.maxasi.toFixed(0)+' mph';
-$('mxalt').textContent=LOG.maxalt+' ft';$('mxg').textContent=LOG.maxg.toFixed(2)+' g';
+function logHUD(){var P=LOG.p||[1,1,1,1];   // per-channel sensor presence -> N/A + hide plot
+$('mxgs').textContent=P[0]?LOG.maxgs.toFixed(0)+' kt':'N/A';
+$('mxasi').textContent=P[1]?LOG.maxasi.toFixed(0)+' mph':'N/A';
+$('mxalt').textContent=P[2]?LOG.maxalt+' ft':'N/A';
+$('mxg').textContent=P[3]?LOG.maxg.toFixed(2)+' g':'N/A';
+var pg=document.querySelectorAll('#plots .pg');
+for(var m=0;m<pg.length;m++)pg[m].style.display=P[m]?'':'none';
 $('logdur').textContent='last '+fmtT(LOG.secs)+(useUTC()?' · '+fmtClock(LOG.tend)+'Z':' · no GPS time')+' · live'}
 function loadLog(){var q=gRange>0?('/flog?tail='+(gRange*10)):'/flog';   // fetch only the range
 fetch(q).then(function(r){return r.json()}).then(function(d){LOG=d;
@@ -237,9 +242,12 @@ var L=LOG,since=L.head;                                    // snapshot the curso
 fetch('/flog?since='+since).then(function(r){return r.json()}).then(function(d){
 if(LOG!==L||LOG.head!==since)return;                       // stale: reload or overlapping poll won
 if(d.resync||d.head<LOG.head||d.gen!==LOG.gen)return loadLog();
+var dp=d.p||[1,1,1,1],lp=LOG.p||[1,1,1,1];   // a sensor connecting/dropping -> full reload
+if(dp[0]!=lp[0]||dp[1]!=lp[1]||dp[2]!=lp[2]||dp[3]!=lp[3])return loadLog();
 var k=d.n||0;
 if(k>0){var pinned=(v1>=LOG.n-0.5),win=v1-v0;   // right edge at latest = follow the tail (any zoom)
-LOG.gs=LOG.gs.concat(d.gs);LOG.asi=LOG.asi.concat(d.asi);LOG.alt=LOG.alt.concat(d.alt);LOG.g=LOG.g.concat(d.g);
+if(dp[0])LOG.gs=LOG.gs.concat(d.gs);if(dp[1])LOG.asi=LOG.asi.concat(d.asi);   // only present channels
+if(dp[2])LOG.alt=LOG.alt.concat(d.alt);if(dp[3])LOG.g=LOG.g.concat(d.g);
 LOG.n+=k;
 // keep only the range (+2 min pan headroom) in memory, or the full ring for 'All'
 var cap=gRange>0?Math.min(18000,winSamples()+1200):18000;
@@ -264,8 +272,8 @@ for(i=0;i<n;i++){var v=a[i0+i],px=n>1?i/(n-1)*w:0,py=h-1-(v-mn)/(mx-mn)*(h-2);i?
 x.fillStyle='#6b7280';x.font='10px monospace';x.textAlign='left';
 x.fillText(mx.toFixed(dc),3,11);x.fillText(mn.toFixed(dc),3,h-4)}
 function drawPlot(){if(!LOG||!LOG.n)return;clampV();
-var a=[LOG.gs,LOG.asi,LOG.alt,LOG.g],dcs=[0,0,0,2],pl=document.querySelectorAll('.plt');
-for(var m=0;m<pl.length;m++)drawOne(pl[m],a[m],COL[m],dcs[m]);
+var a=[LOG.gs,LOG.asi,LOG.alt,LOG.g],dcs=[0,0,0,2],pl=document.querySelectorAll('.plt'),P=LOG.p||[1,1,1,1];
+for(var m=0;m<pl.length;m++)if(P[m])drawOne(pl[m],a[m],COL[m],dcs[m]);   // skip absent channels
 var i0=Math.max(0,Math.floor(v0)),i1=Math.min(LOG.n,Math.ceil(v1)),U=useUTC();
 function tlab(k){return U?fmtClock(epAt(k)):fmtT(k/LOG.n*LOG.secs)}
 $('plbl').textContent=(U?tlab(i0)+' – '+tlab(i1-1)+' UTC':fmtT(i0/LOG.n*LOG.secs)+'-'+fmtT(i1/LOG.n*LOG.secs))}

@@ -312,12 +312,21 @@ static void cfgHandleFlog() {
                 ",\"tend\":" + String(flightLogLastEpochSec()) + ",\"tsrc\":" + String((int)flightLogTimeSrc()) + ",";
   head += "\"maxgs\":" + String(gFlogMaxGs, 1) + ",\"maxasi\":" + String(gFlogMaxAsi, 1) +
           ",\"maxalt\":" + String((int)gFlogMaxAlt) + ",\"maxg\":" + String(gFlogMaxG, 2) + ",";
+  // Per-channel sensor presence [gps, airspeed, baro/alt, imu/g]. Absent channels
+  // stream an EMPTY array (the client shows N/A + hides that plot, and doesn't hold
+  // the data) — so a missing GPS or pitot never plots a flat line of zeros.
+  state fs; getState(&fs);
+  bool pr[4] = { fs.GPS, fs.ASI, fs.BPS, fs.IMU };
+  head += "\"p\":[" + String(pr[0] ? 1 : 0) + "," + String(pr[1] ? 1 : 0) + "," +
+                      String(pr[2] ? 1 : 0) + "," + String(pr[3] ? 1 : 0) + "],";
   head += "\"n\":" + String(cnt - j0) + ",";
   cfgServer.sendContent(head);
-  flogStreamArray("gs",  hsnap, j0, cnt, 1, 0); cfgServer.sendContent(",");
-  flogStreamArray("asi", hsnap, j0, cnt, 1, 1); cfgServer.sendContent(",");
-  flogStreamArray("alt", hsnap, j0, cnt, 1, 2); cfgServer.sendContent(",");
-  flogStreamArray("g",   hsnap, j0, cnt, 1, 3);
+  static const char *KEY[4] = { "gs", "asi", "alt", "g" };
+  for (int c = 0; c < 4; c++) {
+    if (c) cfgServer.sendContent(",");
+    if (pr[c]) flogStreamArray(KEY[c], hsnap, j0, cnt, 1, c);
+    else       cfgServer.sendContent("\"" + String(KEY[c]) + "\":[]");
+  }
   cfgServer.sendContent("}");
   cfgServer.sendContent("");                                // terminate the chunked response
 }
@@ -543,5 +552,9 @@ void webConfigBegin() {
   USBSerial.printf("WiFi AP '%s' (%s) init=%d start=%d internal_free=%u at http://%s/\n",
                    AP_SSID, wpa2 ? "WPA2" : "OPEN", (int)ie, (int)se,
                    (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), AP_IP_STR);
-  xTaskCreatePinnedToCore(cfgTask, "cfgweb", 4096, NULL, 1, NULL, CORE_SENSORS);
+  // Priority PRIO_ND+1 (above the free-running ND, below the sensor task): a moving
+  // IMU keeps the ND redrawing continuously on this core, and at the old priority 1
+  // that starved the web server so the live plot updated erratically. Now a portal
+  // request preempts an ND frame briefly to respond promptly; sensor timing is intact.
+  xTaskCreatePinnedToCore(cfgTask, "cfgweb", 4096, NULL, PRIO_ND + 1, NULL, CORE_SENSORS);
 }
