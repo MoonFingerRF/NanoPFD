@@ -102,8 +102,12 @@ float headingFromQuat(float q0, float q1, float q2, float q3, float prevDeg) {
     fx = q0 * q0 + q1 * q1 - q2 * q2 - q3 * q3;
     fy = 2.0f * (q1 * q2 + q0 * q3);
   } else {                                       // nose = sensor Y (2nd column of R)
-    fy =  q0 * q0 - q1 * q1 + q2 * q2 - q3 * q3;
-    fx = -2.0f * (q1 * q2 - q0 * q3);
+    // NOTE the argument roles: for a pure yaw psi this must return psi (matching the
+    // old Euler-yaw formula, so ICM_HEADING_SIGN keeps its meaning). These two were
+    // SWAPPED originally — atan2 returned 90-psi, so the heading MOVED THE WRONG WAY
+    // (the constant hid inside gHeadingOffset; eyes-on caught the direction).
+    fx =  q0 * q0 - q1 * q1 + q2 * q2 - q3 * q3;
+    fy = -2.0f * (q1 * q2 - q0 * q3);
   }
   if (fx * fx + fy * fy < 1e-4f) return prevDeg; // nose ~vertical: hold heading
   return atan2f(fy, fx) * 180.0f / (float)M_PI;
