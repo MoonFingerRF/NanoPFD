@@ -736,12 +736,12 @@ int main() {
 #endif
 #else
   // ---- Dual-display config (BOARD_A): two separate ST7789 screens ----
+  // Canvases run ROTATION 0 on the device (packed contract; the panels absorb
+  // the mounting via MADCTL), so the recorded image is the upright logical one.
   SvgCanvas pfd(SCREEN1_WIDTH, SCREEN1_HEIGHT);
-  pfd.setRotation(PFD_CANVAS_ROTATION);
   static GFXcanvas8 incmap = generate_inc_map(0.6 * pfd.height(), lyt::txtScale(pfd.width()));
   drawHorizonDisplay(&pfd, &incmap, &s, /*showCompass*/ true);
   SvgCanvas nd(SCREEN2_WIDTH, SCREEN2_HEIGHT);
-  nd.setRotation(ND_CANVAS_ROTATION);
   drawNavigationDisplay(&nd, &s);
 
   genDual("docs/dual.svg", pfd.elems, pfd.width(), pfd.height(), nd.elems, nd.width(), nd.height());

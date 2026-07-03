@@ -58,9 +58,6 @@
 
 #if BOARD_A
 
-// ---- Display driver selection (define exactly one) -------------------------
-#define ST7789                 // onboard panel controller (SPI)
-
 // ---- Display 1 : Primary Flight Display (PFD) — onboard ST7789 -------------
 #define LCD_DC     4
 #define LCD_CS     5
@@ -70,10 +67,15 @@
 #define LCD_BL     15
 #define LCD_WIDTH    240       // ST7789 panel native size (portrait)
 #define LCD_HEIGHT   280
-#define SCREEN1_WIDTH   280    // PFD canvas (landscape; tft uses setRotation(1))
+#define SCREEN1_WIDTH   280    // PFD canvas (landscape, ROTATION 0 — packed contract)
 #define SCREEN1_HEIGHT  240
-#define PFD_CANVAS_ROTATION 2  // matches the original working firmware
-#define PFD_TFT_ROTATION    1
+// The PFD panel absorbs the mounting: the original canvas-rot2 + tft-rot1 image
+// == canvas-rot0 + tft-rot3 (quarter-turns compose). Landscape rotations anchor
+// the 280-wide window 20 GRAM columns in (the 280 visible rows sit 20 from either
+// end of the 320-row GRAM, addressed as columns under MV).
+#define PFD_TFT_ROTATION 3
+#define PFD_TFT_OFFX     20   // EYES-ON: if the image sits 20 px off, try 0 here
+#define PFD_TFT_OFFY     0
 // SPI clock. GFX default is conservative; 40 MHz is safe on this board's
 // integrated panel (short on-board traces). Lower it if you see display noise.
 #define LCD_SPI_SPEED 80000000
@@ -95,7 +97,6 @@
 // On its OWN SPI bus (SPI3_HOST) so its blit transfers in parallel with the PFD.
 #define ENABLE_NAV_DISPLAY 1
 #define ND_HAS_PANEL       1   // real panel connected
-#define SHARED_SPI_BUS     0
 #define LCD2_DC   3
 #define LCD2_CS   16
 #define LCD2_SCK  17
@@ -108,28 +109,19 @@
 // ND panel with short traces to unlock a clean 80 MHz (would roughly halve the blit).
 #define LCD2_SPI_SPEED 40000000   // 80 MHz retried with rewiring — still wouldn't hold over the jumpers; 40 is the clean rate
 // ---- ST7789V2 panel geometry — SET THESE TO THE ACTUAL DISPLAY ----
-// LCD2_WIDTH/HEIGHT = native portrait size; SCREEN2_* = landscape (rotation 1).
-// Offsets place the visible area in the controller's 240x320 GRAM:
-//   240x320 (2.0"):  COL 0, ROW 0
-//   240x280 (1.69"): COL 0, ROW 20
-//   240x240 (1.3"):  COL 0, ROW 0  (or 80 depending on the module)
+// The ND canvas runs ROTATION 0 (native portrait 240x280, packed contract): every
+// canvas fast path — lines, fills, the text blitter — takes the unrotated route.
+// The PANEL absorbs the mounting (quarter-turns compose): the old canvas-rot1 +
+// tft-rot1 glass image is exactly reproduced by canvas-rot0 + tft-rot2. The
+// 240x280 visible band sits rows 20..299 of the 240x320 GRAM, symmetric, so the
+// rot-2 window anchor is (0, 20); a 240x320 module would use (0, 0).
 #define LCD2_WIDTH    240
 #define LCD2_HEIGHT   280
-#define LCD2_COL_OFFSET 0
-#define LCD2_ROW_OFFSET 20    // 240x280 panel offset in the 240x320 GRAM (matches the PFD)
-// Rotation-2/3 window anchor (Arduino_TFT uses offset2 for those): the 280 visible
-// rows sit 20 GRAM rows in from EITHER end of the 320-row GRAM -> (0, 20) again.
-#define LCD2_COL_OFFSET2 0
-#define LCD2_ROW_OFFSET2 (320 - LCD2_HEIGHT - LCD2_ROW_OFFSET)
-// The ND canvas runs ROTATION 0 (native portrait 240x280): every canvas fast path —
-// lines, fills, the text blitter — takes the unrotated route with zero rotation
-// checks on the hot loops. The PANEL absorbs the mounting instead: quarter-turns
-// compose additively, so the old canvas-rot1 + tft-rot1 glass image is exactly
-// reproduced by canvas-rot0 + tft-rot2.
 #define SCREEN2_WIDTH   240
 #define SCREEN2_HEIGHT  280
-#define ND_CANVAS_ROTATION 0
-#define ND_TFT_ROTATION    2
+#define ND_TFT_ROTATION 2
+#define ND_TFT_OFFX     0
+#define ND_TFT_OFFY     20    // EYES-ON: if the image sits 20 px off, try 0 here
 
 // ---- Power management (soft power button) ----------------------------------
 // Left OFF for now so the firmware drives the minimum set of pins (the board
@@ -469,11 +461,8 @@ extern volatile float gBaroInHg;
 #define CORE_PFD       1
 #define CORE_SENSORS   0
 #define CORE_ND        0
-#define CORE_BLIT      0       // blit shares the sensor core (SPI bus vs the sensors' I2C/UART)
 #define PRIO_PFD       10
 #define PRIO_SENSORS    5
-#define PRIO_BLIT       3      // BELOW sensors so IMU/I2C reads always preempt the blit (smooth data)
-#define PRIO_NDBLIT     PRIO_ND
 #define PRIO_ND         2      // BELOW the PFD blit (raising it cost the PFD on the OLD layout)
 // The draw tasks measured only ~2.3 KB of stack use (high-water mark), so these
 // were trimmed from 20000/16000 to free internal SRAM for the Remote ID radios —
@@ -485,7 +474,6 @@ extern volatile float gBaroInHg;
 #define STACK_PFD       4608   // bytes (canvases are heap-allocated, not stack)
 #define STACK_SENSORS   4608
 #define STACK_ND        4608
-#define STACK_BLIT      4096
 
 // ---- Unified always-on mode -------------------------------------------------
 // ALWAYS_ON_MODE: ONE mode — WiFi AP + BLE RID + WiFi RID + the glass display, all up
@@ -493,21 +481,6 @@ extern volatile float gBaroInHg;
 // at ~10KB free; the 4-bit canvas frees 86KB so everything coexists with headroom).
 // Set to 0 to restore the old flight/config BOOT-hold toggle.
 #define ALWAYS_ON_MODE   1
-// ---- BOARD_C-only canvas/composite knobs (no effect on other boards: BOARD_D
-// hardcodes 4-bit dual-mode + its own encode split; BOARD_A is 8-bit dual-SPI) ----
-// CANVAS_FORCE_4BIT: always use the 4-bit packed PFD canvas (86KB internal, vs 172KB for
-// 8-bit) so the AP + both RID radios fit in internal SRAM. 0 = old auto (8-bit unless WiFi
-// needs the SRAM). The 4-bit math is host-proven identical (tools/gfxbench fuzz suite).
-#define CANVAS_FORCE_4BIT 1
-// ND_PACKED4: also pack the ND (map/compass) canvas to 4-bit. Halves its PSRAM footprint +
-// the composite-read + fillScreen traffic (the BOARD_C bottleneck is PSRAM bandwidth, since the
-// LCD_CAM continuously scans the framebuffer from PSRAM). The map's scattered pixels go RMW, but
-// that's far fewer pixels than the per-frame fill+composite it saves. 0 = keep ND 8-bit.
-#define ND_PACKED4 1
-// ND_SPLIT_COMPOSITE: split the ND framebuffer composite across BOTH cores (core0 top half,
-// core1's post-PFD idle does the bottom half) to parallelize PSRAM-write latency. 0 = core0 does
-// the whole ND composite (the other core idles).
-#define ND_SPLIT_COMPOSITE 1
 
 // ---- Debug -----------------------------------------------------------------
 #define DEBUG_SERIAL       1     // 1 = stream fps / battery telemetry over USB

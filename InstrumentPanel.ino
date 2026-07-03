@@ -29,6 +29,9 @@
 #include "map_zoom.h"    // runtime touch-zoom range/tier + field-mode state
 #include "Touch.h"       // GT911/CST226 tap reader that drives the zoom
 #include "MyCanvas8.h"   // MyCanvas8 = PackCanvas (NanoGFX library), all boards
+#if !COMBINED_DISPLAY
+#include <ST7789.h>      // NanoGFX SPI panel driver (split-polling writes)
+#endif
 #include "layout.h"      // resolution-independent layout math (txtScale, etc.)
 #include "chart_data.h"  // ND moving-map data + MapProj (types needed before auto-prototypes)
 
@@ -162,23 +165,6 @@ void setState(state *s) {         // sensor task: publish the latest readings
   bigLock_unlock();
 }
 
-// ----------------------------------------------------------------------------
-//  Display bus serialization
-//
-//  When both panels share one SPI bus, concurrent transactions from the two
-//  display tasks (running on different cores) would corrupt each other, so
-//  every blit is wrapped in busLock()/busUnlock(). With separate buses these
-//  are no-ops and the panels blit in parallel.
-// ----------------------------------------------------------------------------
-#if SHARED_SPI_BUS
-SemaphoreHandle_t gDisplayBusLock = NULL;
-static inline void busLock()   { if (gDisplayBusLock) xSemaphoreTake(gDisplayBusLock, portMAX_DELAY); }
-static inline void busUnlock() { if (gDisplayBusLock) xSemaphoreGive(gDisplayBusLock); }
-#else
-static inline void busLock()   {}
-static inline void busUnlock() {}
-#endif
-
 // Frame-rate estimates (single writer each, read for telemetry — races benign)
 float gPfdFps = 0;
 float gNdFps  = 0;
@@ -192,78 +178,66 @@ volatile unsigned long gNdDrawUs  = 0;
 volatile unsigned long gNdBlitUs  = 0;
 
 // ----------------------------------------------------------------------------
-//  Display construction
-// ----------------------------------------------------------------------------
-#if !COMBINED_DISPLAY   // BOARD_A/dual-display SPI path; the combined RGB build
-                        // (CombinedDisplay.ino) replaces all of this.
-Arduino_GFX *makeDisplay1() {
-#ifdef ST7789
-  // DMA bus: writeIndexedPixels() converts indexed->RGB565 in 1 KB chunks and
-  // DMAs each chunk while the CPU converts the next, so the per-pixel conversion
-  // overlaps the SPI transfer (blit ~= the raw transfer time, not conv+transfer).
-  Arduino_DataBus *bus = new Arduino_ESP32SPIDMA(LCD_DC, LCD_CS, LCD_SCK, LCD_MOSI);
-  // Waveshare 1.69 (240x280) panel offsets — matches the original firmware.
-  return new Arduino_ST7789(bus, LCD_RST, 0, true, LCD_WIDTH, LCD_HEIGHT, 0, 20, 0, 0);
-#endif
-}
-
-#if ENABLE_NAV_DISPLAY
-Arduino_GFX *makeDisplay2() {
-  // The ND runs on its OWN SPI bus so its blit transfers in parallel with the
-  // PFD's. The PFD uses the default host (HSPI -> SPI2_HOST); pass spi_num=2 so
-  // the ND lands on SPI3_HOST. Same yielding DMA bus as the PFD.
-  Arduino_DataBus *bus = new Arduino_ESP32SPIDMA(LCD2_DC, LCD2_CS, LCD2_SCK, LCD2_MOSI,
-                                                 GFX_NOT_DEFINED, 2 /* SPI3_HOST */);
-  // ST7789V2 panel (same proven driver as the PFD). Offsets depend on the panel
-  // size — see LCD2_* in config.h (set to match the actual display).
-  return new Arduino_ST7789(bus, LCD2_RST, 0, true, LCD2_WIDTH, LCD2_HEIGHT,
-                            LCD2_COL_OFFSET, LCD2_ROW_OFFSET,
-                            LCD2_COL_OFFSET2, LCD2_ROW_OFFSET2);   // rot 2/3 window anchor
-}
-#endif
-
-// Fast full-frame blit of an 8-bit indexed canvas.
+//  Dual-display pipeline (BOARD_A) — the NanoGFX architecture, per panel:
 //
-// Arduino_GFX::drawIndexedBitmap() draws pixel-by-pixel via writePixel(), which
-// re-sends a 1x1 address window (CASET/RASET/RAMWR) for EVERY pixel — ~400 ms
-// for a 240x240 frame. Instead we set the address window ONCE for the whole
-// frame and stream the pixels with writeIndexedPixels() in a single
-// transaction. Our displays are Arduino_ST7789 (an Arduino_TFT), so the cast is
-// valid. The DMA bus (see makeDisplay1) overlaps the indexed->RGB565 conversion
-// with the SPI transfer chunk-by-chunk inside this single call.
-static inline void blitIndexed(Arduino_GFX *gfx, uint8_t *buf, int16_t w, int16_t h) {
-  Arduino_TFT *tft = (Arduino_TFT *)gfx;
-  tft->startWrite();
-  tft->writeAddrWindow(0, 0, w, h);
-  tft->writeIndexedPixels(buf, color_index, (uint32_t)w * h);
-  tft->endWrite();
-}
+//    packed dual-mode canvas (rot 0)  ->  encodeFrame (RLE fused into drawing)
+//      ->  PackFlush (send ONLY the rows that changed)
+//        ->  split-polling SPI push (decode chunk n+1 while chunk n is on the wire)
+//
+//  Each ST7789 keeps its GRAM, so quiescent rows never touch the wire at all —
+//  the ND already skips unchanged frames entirely, and the PFD now pays only for
+//  the rows the horizon/tapes actually moved. The panels absorb the mounting via
+//  MADCTL (canvas rot 0 by packed contract): the PFD's old canvas-rot2 + tft-rot1
+//  image == canvas-rot0 + tft-rot3; the ND was already converted (tft rot 2).
+//  Each panel owns its own SPI host, so the two flushes run fully in parallel.
+// ----------------------------------------------------------------------------
+#if !COMBINED_DISPLAY
+static ST7789 gPfdTft;                       // SPI2_HOST (LCD_* pins)
+#if ENABLE_NAV_DISPLAY && ND_HAS_PANEL
+static ST7789 gNdTft;                        // SPI3_HOST (LCD2_* pins)
+#endif
 
-// ---- PFD double buffering ---------------------------------------------------
-// Two canvases: the PFD task draws into one while this dedicated blit task pushes
-// the OTHER to the panel, so the ~11 ms draw overlaps the ~18 ms blit (frame ->
-// max(draw, blit) instead of draw+blit). The blit task sits on the sensor core
-// but at lower priority, so the sensor I2C/UART reads always preempt it — the
-// blit only uses SPI, so there's no bus contention, and the SPI DMA keeps
-// running across a preemption.
-static Arduino_GFX      *gPfdTft       = nullptr;
-static MyCanvas8        *gPfdCanvas[2] = {nullptr, nullptr};
-static volatile int      gBlitIdx      = 0;
-static SemaphoreHandle_t gBlitReady    = nullptr;   // PFD -> blit: "buffer gBlitIdx is ready"
-static SemaphoreHandle_t gBlitDone     = nullptr;   // blit -> PFD: "blit finished, buffer free"
-
-void blitTask(void *params) {
-  for (;;) {
-    xSemaphoreTake(gBlitReady, portMAX_DELAY);
-    unsigned long t = micros();
-    busLock();
-    blitIndexed(gPfdTft, gPfdCanvas[gBlitIdx]->getBuffer(), SCREEN1_WIDTH, SCREEN1_HEIGHT);
-    busUnlock();
-    gPfdBlitUs = micros() - t;
-    xSemaphoreGive(gBlitDone);
+// Palette index -> two wire-order RGB565 pixels per packed byte (see
+// prle_decode_lut32): word = swap16(pal[hi]) | swap16(pal[lo]) << 16, so the
+// decoded stream is byte-ready for the panel. Rebuilt on portal palette edits.
+static uint32_t gPair565[256];
+static void tftRebuildPalette() {
+  uint16_t sw[16];
+  for (int i = 0; i < NUM_COLORS; i++) {
+    uint16_t c = color_index[i];
+    sw[i] = (uint16_t)((c >> 8) | (c << 8));               // wire order (big-endian)
   }
+  for (int i = NUM_COLORS; i < 16; i++) sw[i] = 0;         // incl. the 0xF escape slot
+  for (int b = 0; b < 256; b++)
+    gPair565[b] = (uint32_t)sw[b >> 4] | ((uint32_t)sw[b & 0x0F] << 16);
 }
-#endif // !COMBINED_DISPLAY (display construction + blit task)
+
+// Decode + push rows [y0, y1] of an encoded frame to a panel: per chunk, decode
+// PackRLE rows into one bounce half while the previous chunk rides the SPI DMA
+// (split polling — see NanoGFX ST7789/RM690B0).
+#define TFT_PUSH_LPC 12                      // lines per chunk (bounce = 2*LPC*W*2 B)
+static void tftPushBand(ST7789 &tft, const uint8_t *comp, const uint16_t *lineLen,
+                        size_t slot, int W, uint8_t *bounce, int y0, int y1) {
+  tft.setAddrWindow(0, (uint16_t)y0, (uint16_t)(W - 1), (uint16_t)y1);
+  tft.ramBegin();
+  bool inflight = false;
+  int  bb = 0;
+  for (int yb = y0; yb <= y1; yb += TFT_PUSH_LPC) {
+    int lines = y1 + 1 - yb; if (lines > TFT_PUSH_LPC) lines = TFT_PUSH_LPC;
+    uint8_t *dst = bounce + (size_t)bb * TFT_PUSH_LPC * W * 2;
+    for (int j = 0; j < lines; j++)
+      if (!prle_decode_lut32(comp + (size_t)(yb + j) * slot, lineLen[yb + j],
+                             W, (uint32_t *)(dst + (size_t)j * W * 2), gPair565))
+        memset(dst + (size_t)j * W * 2, 0, (size_t)W * 2);
+    if (inflight) tft.ramWriteEnd();         // prev chunk finished under our decode
+    tft.ramWriteStart(dst, (uint32_t)lines * W * 2);
+    inflight = true;
+    bb ^= 1;
+  }
+  if (inflight) tft.ramWriteEnd();
+  tft.ramEnd();
+}
+#endif // !COMBINED_DISPLAY
 
 // ----------------------------------------------------------------------------
 //  Tasks
@@ -303,51 +277,60 @@ void sensorTask(void *params) {
 
 #if !COMBINED_DISPLAY   // dual-display PFD + ND tasks (combined build: combinedTask)
 // Primary Flight Display: artificial horizon, speed/alt tapes, VSI, G, etc.
+// Single packed dual-mode canvas; the frame is draw -> encode -> dirty-band push
+// (PackFlush + split-polling SPI): the panel's GRAM persists, so only rows the
+// instruments actually changed cost wire time.
+static PackFlush gPfdFlush;
+static volatile bool gNdPalDirty = false;    // pfdTask rebuilt the LUT -> ND must redraw
+
 void pfdTask(void *params) {
   state snap;
   init_state(&snap);
 
-  // Double-buffered canvases (MyCanvas8 -> rotated text for the heading arc).
-  static MyCanvas8 canvas0(SCREEN1_WIDTH, SCREEN1_HEIGHT);
-  static MyCanvas8 canvas1(SCREEN1_WIDTH, SCREEN1_HEIGHT);
-  canvas0.setRotation(PFD_CANVAS_ROTATION);          // horizon fast-path honors this
-  canvas1.setRotation(PFD_CANVAS_ROTATION);
-  gPfdCanvas[0] = &canvas0;
-  gPfdCanvas[1] = &canvas1;
+  static MyCanvas8 canvas(SCREEN1_WIDTH, SCREEN1_HEIGHT, false);
+  canvas.packed4 = true;
+  canvas.dualMode = true;
+  canvas.useBuffer((uint8_t *)heap_caps_malloc(
+      MyCanvas8::bufBytes(SCREEN1_WIDTH, SCREEN1_HEIGHT, true), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+  const size_t SLOT = canvas.lineSlotBytes();
 
   // The pitch-ladder texture is expensive to build, so generate it once and
   // sample it every frame inside drawHorizonDisplay().
-  GFXcanvas8 inc_map = generate_inc_map(0.6 * canvas0.height(), lyt::txtScale(canvas0.width()));
+  GFXcanvas8 inc_map = generate_inc_map(0.6 * canvas.height(), lyt::txtScale(canvas.width()));
 
-  gPfdTft = makeDisplay1();
-  busLock();
-  gPfdTft->begin(LCD_SPI_SPEED);
-  gPfdTft->setRotation(PFD_TFT_ROTATION);
-  gPfdTft->fillScreen(IBLACK);
-  busUnlock();
+  static uint8_t  *comp   = (uint8_t *)heap_caps_malloc((size_t)SCREEN1_HEIGHT * canvas.lineSlotBytes(),
+                                                        MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  static uint16_t *lens   = (uint16_t *)heap_caps_malloc(SCREEN1_HEIGHT * sizeof(uint16_t), MALLOC_CAP_INTERNAL);
+  static uint8_t  *bounce = (uint8_t *)heap_caps_malloc((size_t)2 * TFT_PUSH_LPC * SCREEN1_WIDTH * 2,
+                                                        MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+  gPfdFlush.begin((uint8_t *)heap_caps_malloc((size_t)SCREEN1_HEIGHT * SLOT, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
+                  (uint16_t *)heap_caps_malloc(SCREEN1_HEIGHT * sizeof(uint16_t), MALLOC_CAP_INTERNAL),
+                  SCREEN1_HEIGHT, SLOT);
 
-  // Spin up the blit task now that the panel + canvases are ready.
-  gBlitReady = xSemaphoreCreateBinary();
-  gBlitDone  = xSemaphoreCreateBinary();
-  xTaskCreatePinnedToCore(blitTask, "blit", STACK_BLIT, NULL, PRIO_BLIT, NULL, CORE_BLIT);
+  tftRebuildPalette();
+  gPfdTft.begin(SPI2_HOST, ST7789::Pins{ LCD_DC, LCD_CS, LCD_SCK, LCD_MOSI, LCD_RST, LCD_BL },
+                LCD_SPI_SPEED, (uint32_t)TFT_PUSH_LPC * SCREEN1_WIDTH * 2 * 16 + 8);
+  // Panel absorbs the mounting: canvas rot0 + tft rot3 == the old canvas rot2 +
+  // tft rot1 image. 240x280-in-240x320 GRAM: landscape rotations anchor at (20, 0).
+  gPfdTft.setRotation(PFD_TFT_ROTATION, PFD_TFT_OFFX, PFD_TFT_OFFY);
 
-  int  cur         = 0;
-  bool blitPending = false;
   unsigned long prevTime = millis();
   for (;;) {
+    if (gPaletteDirty) {                     // portal palette edit: recolor EVERYTHING
+      gPaletteDirty = false;
+      tftRebuildPalette();                   // (palette applies at decode now)
+      gPfdFlush.invalidate();
+      gNdPalDirty = true;
+    }
     getState(&snap);
     unsigned long _t0 = micros();
-    drawHorizonDisplay(gPfdCanvas[cur], &inc_map, &snap, true);   // draw into the current buffer
+    drawHorizonDisplay(&canvas, &inc_map, &snap, true);
+    canvas.encodeFrame(comp, lens, SLOT, 0, SCREEN1_HEIGHT);
     gPfdDrawUs = micros() - _t0;
-
-    // Wait for the previous blit to finish before reusing/handing off buffers,
-    // then hand this freshly-drawn buffer to the blit task (it blits while we
-    // draw the next frame into the other buffer).
-    if (blitPending) xSemaphoreTake(gBlitDone, portMAX_DELAY);
-    gBlitIdx = cur;
-    xSemaphoreGive(gBlitReady);
-    blitPending = true;
-    cur ^= 1;
+    gPfdFlush.flush(comp, lens, /*gap*/ 8, [&](int y0, int y1) {
+      tftPushBand(gPfdTft, comp, lens, SLOT, SCREEN1_WIDTH, bounce, y0, y1);
+    });
+    gPfdBlitUs = micros() - _t0 - gPfdDrawUs;   // telemetry "blit=": the flush
 
     unsigned long now = millis();
     unsigned long dt  = now - prevTime;
@@ -359,94 +342,58 @@ void pfdTask(void *params) {
 }
 
 #if ENABLE_NAV_DISPLAY
-static MyCanvas8 *gNdCanvas[2] = {nullptr, nullptr};
+// Navigation Display: rotating compass card / HSI over the moving map. Same
+// pipeline as the PFD on its own SPI host; the ND additionally SKIPS entire
+// frames whose inputs hash unchanged (ndFrameChanged), and PackFlush trims the
+// redraws it does make down to the rows that differ.
+static PackFlush gNdFlush;
 
-// ---- ND double buffering (mirrors the PFD) ---------------------------------
-// A dedicated blit task pushes one ND buffer to the panel while ndTask draws the next,
-// so the draw overlaps the blit (frame -> max(draw, blit)). This is the ONE ND
-// optimization that pays off: ~16 -> ~18 fps with NO PFD cost (the blit task is pri 2,
-// below the PFD blit's pri 3, so it only takes leftover core-0 time). Beyond this the
-// ND is BLIT-BOUND and stuck near ~18fps, all verified on-device:
-//   * The blit floor is the 40MHz SPI transfer. The ESP32 SPI clock is quantized to
-//     80/N MHz, so the only higher value is 80MHz, which blacks out the ND panel over
-//     its jumper wiring (50/60/70 silently run at 40). A clean 80MHz (which would
-//     roughly halve the blit) needs the ND panel rewired with short traces.
-//   * Moving the ND canvas to internal SRAM did NOT help (the blit is transfer+
-//     contention-bound, not memory-bound) and forced the PFD pitch-ladder into PSRAM.
-//     Raising the ND priority just stole core-0 CPU from the PFD blit (bad trade).
-//     The two displays share core 0's blit budget; this layout favors the PFD.
-static Arduino_GFX      *gNdTft       = nullptr;
-static volatile int      gNdBlitIdx   = 0;
-static SemaphoreHandle_t gNdBlitReady = nullptr;
-static SemaphoreHandle_t gNdBlitDone  = nullptr;
-
-#if ND_HAS_PANEL
-void ndBlitTask(void *params) {
-  for (;;) {
-    xSemaphoreTake(gNdBlitReady, portMAX_DELAY);
-    unsigned long t = micros();
-    busLock();
-    blitIndexed(gNdTft, gNdCanvas[gNdBlitIdx]->getBuffer(), SCREEN2_WIDTH, SCREEN2_HEIGHT);
-    busUnlock();
-    gNdBlitUs = micros() - t;
-    xSemaphoreGive(gNdBlitDone);
-  }
-}
-#endif
-
-// Navigation Display: rotating compass card / HSI. Double-buffered in PSRAM (internal
-// SRAM is reserved for the PFD's two canvases + pitch-ladder texture).
 void ndTask(void *params) {
   state snap;
   init_state(&snap);
 
-  const size_t ndsz = (size_t)SCREEN2_WIDTH * SCREEN2_HEIGHT;
-  static MyCanvas8 nd0(SCREEN2_WIDTH, SCREEN2_HEIGHT, false);
-  static MyCanvas8 nd1(SCREEN2_WIDTH, SCREEN2_HEIGHT, false);
-  nd0.useBuffer((uint8_t *)heap_caps_malloc(ndsz, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-  nd1.useBuffer((uint8_t *)heap_caps_malloc(ndsz, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-  nd0.setRotation(ND_CANVAS_ROTATION);
-  nd1.setRotation(ND_CANVAS_ROTATION);
-  gNdCanvas[0] = &nd0;
-  gNdCanvas[1] = &nd1;
+  static MyCanvas8 nd(SCREEN2_WIDTH, SCREEN2_HEIGHT, false);
+  nd.packed4 = true;
+  nd.dualMode = true;
+  nd.useBuffer((uint8_t *)heap_caps_malloc(
+      MyCanvas8::bufBytes(SCREEN2_WIDTH, SCREEN2_HEIGHT, true), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  const size_t SLOT = nd.lineSlotBytes();
 
+  static uint8_t  *comp = (uint8_t *)heap_caps_malloc((size_t)SCREEN2_HEIGHT * SLOT,
+                                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  static uint16_t *lens = (uint16_t *)heap_caps_malloc(SCREEN2_HEIGHT * sizeof(uint16_t), MALLOC_CAP_INTERNAL);
 #if ND_HAS_PANEL
-  gNdTft = makeDisplay2();
-  busLock();
-  gNdTft->begin(LCD2_SPI_SPEED);
-  gNdTft->setRotation(ND_TFT_ROTATION);
-  gNdTft->fillScreen(0x0000);
-  busUnlock();
-  gNdBlitReady = xSemaphoreCreateBinary();
-  gNdBlitDone  = xSemaphoreCreateBinary();
-  xTaskCreatePinnedToCore(ndBlitTask, "ndblit", STACK_BLIT, NULL, PRIO_NDBLIT, NULL, CORE_BLIT);
+  static uint8_t  *bounce = (uint8_t *)heap_caps_malloc((size_t)2 * TFT_PUSH_LPC * SCREEN2_WIDTH * 2,
+                                                        MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+  gNdFlush.begin((uint8_t *)heap_caps_malloc((size_t)SCREEN2_HEIGHT * SLOT, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
+                 (uint16_t *)heap_caps_malloc(SCREEN2_HEIGHT * sizeof(uint16_t), MALLOC_CAP_INTERNAL),
+                 SCREEN2_HEIGHT, SLOT);
+  gNdTft.begin(SPI3_HOST, ST7789::Pins{ LCD2_DC, LCD2_CS, LCD2_SCK, LCD2_MOSI, LCD2_RST, LCD2_BL },
+               LCD2_SPI_SPEED, (uint32_t)TFT_PUSH_LPC * SCREEN2_WIDTH * 2 * 16 + 8);
+  gNdTft.setRotation(ND_TFT_ROTATION, ND_TFT_OFFX, ND_TFT_OFFY);
 #endif
 
-  int  cur         = 0;
-  bool blitPending = false;
   unsigned long prevTime = millis();
   for (;;) {
     getState(&snap);
-    // Skip the whole draw + SPI blit when the ND's inputs hash unchanged (the shared
-    // ndFrameChanged, which also quantizes the snapshot heading so drawn == keyed;
-    // hardware-proven on the combined boards). The ST7789 keeps its GRAM, so a skipped
-    // frame simply leaves the panel showing the identical image. blitIndexed() bakes
-    // the live palette at blit time, so a portal palette edit must force one redraw —
-    // consume gPaletteDirty here (this board has no other consumer of it).
+    // Skip the whole draw + push when the ND's inputs hash unchanged (the shared
+    // ndFrameChanged, which also quantizes the snapshot heading so drawn == keyed).
+    // The ST7789 keeps its GRAM, so a skipped frame leaves the identical image.
+    // The palette now applies at DECODE, so an edit needs one redraw + full push.
     bool changed = ndFrameChanged(&snap);
-    if (gPaletteDirty) { gPaletteDirty = false; changed = true; }
+    if (gNdPalDirty) { gNdPalDirty = false; gNdFlush.invalidate(); changed = true; }
     if (!changed) { vTaskDelay(2); continue; }
     unsigned long t0 = micros();
-    drawNavigationDisplay(gNdCanvas[cur], &snap);
+    drawNavigationDisplay(&nd, &snap);
+    nd.encodeFrame(comp, lens, SLOT, 0, SCREEN2_HEIGHT);
     gNdDrawUs = micros() - t0;
-
 #if ND_HAS_PANEL
-    if (blitPending) xSemaphoreTake(gNdBlitDone, portMAX_DELAY);
-    gNdBlitIdx = cur;
-    xSemaphoreGive(gNdBlitReady);
-    blitPending = true;
+    unsigned long t1 = micros();
+    gNdFlush.flush(comp, lens, /*gap*/ 8, [&](int y0, int y1) {
+      tftPushBand(gNdTft, comp, lens, SLOT, SCREEN2_WIDTH, bounce, y0, y1);
+    });
+    gNdBlitUs = micros() - t1;
 #endif
-    cur ^= 1;
 
     unsigned long now = millis();
     unsigned long dt  = now - prevTime;
@@ -523,23 +470,20 @@ void setup(void) {
   copy_state(&State, &gLocal);
 
   bigLock = xSemaphoreCreateMutex();
-#if SHARED_SPI_BUS
-  gDisplayBusLock = xSemaphoreCreateMutex();
-#endif
 
 #if ENABLE_NAV_DISPLAY
   // One-shot, contention-free benchmark: how long does an ND frame take to draw
   // in PSRAM vs internal SRAM? (Runs before the tasks start, so it's clean.)
   {
-    const size_t ndsz = (size_t)SCREEN2_WIDTH * SCREEN2_HEIGHT;
+    const size_t ndsz = MyCanvas8::bufBytes(SCREEN2_WIDTH, SCREEN2_HEIGHT, true);
     for (int pass = 0; pass < 2; pass++) {
       uint32_t cap = (pass == 0) ? (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
                                  : (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
       uint8_t *b = (uint8_t *)heap_caps_malloc(ndsz, cap);
       if (!b) { USBSerial.printf("ND bench %s: alloc failed\n", pass ? "internal" : "PSRAM"); continue; }
       MyCanvas8 nd(SCREEN2_WIDTH, SCREEN2_HEIGHT, false);
+      nd.packed4 = true; nd.dualMode = true;
       nd.useBuffer(b);
-      nd.setRotation(ND_CANVAS_ROTATION);
       unsigned long t0 = micros();
       for (int i = 0; i < 8; i++) drawNavigationDisplay(&nd, &gLocal);
       unsigned long us = (micros() - t0) / 8;

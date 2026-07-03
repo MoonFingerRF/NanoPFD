@@ -244,34 +244,19 @@ void combinedDisplayInit() {
 
   static MyCanvas8 pfd(RGB_WIDTH, PFD_REGION_H, false);
   static MyCanvas8 nd(RGB_WIDTH, ND_CANVAS_H, false);   // taller: extends ND_OVERLAP px up
-  // Canvas format: 4-bit packed (2 px/byte) whenever WiFi needs the internal SRAM —
-  // the PFD canvas is then only ~84 KB, so it stays INTERNAL for full fps (the draw is
-  // memory-bound; PSRAM ~doubles it) even with the AP + BLE + WiFi RID all up. Without
-  // WiFi pressure it can run 8-bit (see CANVAS_FORCE_4BIT). The ND lives in PSRAM and
-  // follows the same choice via ND_PACKED4 (see below).
-#if CANVAS_FORCE_4BIT
-  bool need4 = true;                                   // always 4-bit (frees 86KB internal for AP+BLE+WiFi)
-#else
-  bool need4 = webConfigApMode() || gRidWifi;
-#endif
-  pfd.packed4 = need4;
-  pfd.dualMode = need4;                                // run-form lines composite as fills
-  // ND 4-bit too: halves the ND canvas (153->76KB PSRAM) AND the composite read + fillScreen
-  // PSRAM traffic. The map's scattered drawPixel goes RMW (read-nibble), but that hits only the
-  // ~20K feature pixels, far fewer than the 153K-pixel fillScreen+composite it saves -> net less
-  // PSRAM bandwidth (the BOARD_C bottleneck). Gated on ND_PACKED4 so it's easy to A/B.
-  nd.packed4  = need4 && ND_PACKED4;
-  nd.dualMode = nd.packed4;
-  combineLutRebuild();                                  // 4-bit byte -> RGB565 combo LUT
-  size_t pfdSz = MyCanvas8::bufBytes(RGB_WIDTH, PFD_REGION_H, need4);
-  const char *pfdWhere = need4 ? "INTERNAL (4-bit, WiFi on)" : "INTERNAL (8-bit)";
-  uint8_t *pfdBuf = (uint8_t *)heap_caps_malloc(pfdSz, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  if (!pfdBuf) { pfdWhere = "PSRAM (fallback)";
-    pfdBuf = (uint8_t *)heap_caps_malloc(pfdSz, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }
-  USBSerial.printf("COMBINED: PFD canvas %s; internal free=%u\n", pfdWhere,
-                   (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+  // Canvases are 4-bit packed DUAL-MODE unconditionally: the pipeline is now the same
+  // as BOARD_D's — draw -> encodeFrame -> PackFlush dirty rows -> decode straight into
+  // the LCD_CAM framebuffer. Packed halves the canvas RAM (PFD fits internal SRAM next
+  // to the AP + both RID radios) and the encoded diff is what makes quiescent frames
+  // nearly free on this PSRAM-bandwidth-bound board.
+  pfd.packed4 = true;  pfd.dualMode = true;
+  nd.packed4  = true;  nd.dualMode  = true;
+  uint8_t *pfdBuf = (uint8_t *)heap_caps_malloc(MyCanvas8::bufBytes(RGB_WIDTH, PFD_REGION_H, true),
+                                                MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (!pfdBuf) pfdBuf = (uint8_t *)heap_caps_malloc(MyCanvas8::bufBytes(RGB_WIDTH, PFD_REGION_H, true),
+                                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   pfd.useBuffer(pfdBuf);
-  nd.useBuffer((uint8_t *)heap_caps_malloc(MyCanvas8::bufBytes(RGB_WIDTH, ND_CANVAS_H, nd.packed4),
+  nd.useBuffer((uint8_t *)heap_caps_malloc(MyCanvas8::bufBytes(RGB_WIDTH, ND_CANVAS_H, true),
                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   gCmbPfd = &pfd;   // the drawers set canvas->textScale from width (lyt::txtScale)
   gCmbNd  = &nd;
@@ -279,107 +264,77 @@ void combinedDisplayInit() {
                    (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 }
 
-// Parallel render: the ND draws + composites its region on core 0 while the PFD does
-// the same on core 1. Viable only with enough PSRAM-bandwidth headroom (low pixel
-// clock) — at 16/24 MHz the two cores' framebuffer traffic starved the LCD DMA.
-static SemaphoreHandle_t gNdStart = nullptr;
-static SemaphoreHandle_t gNdDone  = nullptr;
-static SemaphoreHandle_t gNdDrawDone = nullptr;   // ND DRAW finished -> core1 may composite its half
-static state gCmbSnap;   // shared frame snapshot (written before gNdStart, then read-only)
+// ---- the BOARD_D pipeline on the RGB panel --------------------------------------
+// draw -> encodeFrame -> PackFlush -> decode DIRTY rows straight into the LCD_CAM
+// framebuffer (prle_decode_lut32 with an RGB565 pair LUT: one packed byte -> one
+// aligned 32-bit store; run interiors -> 32-bit fills). The framebuffer persists
+// (the LCD_CAM scans it continuously), so it plays the role of the AMOLED's GRAM:
+// rows whose encoded bytes didn't change are never rewritten — on this PSRAM-
+// bandwidth-bound board that was the whole cost of a quiescent frame.
+//
+// The ND is DECOUPLED exactly like BOARD_D: core 0 free-runs the map whenever its
+// inputs change and stages the encoded rows; core 1 adopts the newest stage into
+// the (single, persistent) comp buffer — un-adopted frames cost nothing at all.
+static const size_t CMB_SLOT_ = PRLE_STRIDE(RGB_WIDTH) + (PRLE_STRIDE(RGB_WIDTH) & 1);
+#define CMB_SLOT CMB_SLOT_
 
-// 8-bit composite: index region -> RGB565 framebuffer, TWO pixels per 32-bit store.
-static inline void compositeRegion8(uint16_t *fb, const uint8_t *idx, int npix) {
-  uint32_t *fb32 = (uint32_t *)fb;
-  int i = 0, half = npix >> 1;
-  for (int j = 0; j < half; j++, i += 2)
-    fb32[j] = (uint32_t)color_index[idx[i]] | ((uint32_t)color_index[idx[i + 1]] << 16);
-  if (npix & 1) fb[npix - 1] = color_index[idx[npix - 1]];
-}
-
-// 4-bit composite LUT: a packed byte (a pixel-pair) -> its two RGB565 pixels in one uint32.
-// Left pixel (even x) is the byte's HIGH nibble and lands in the low 16 bits (little-endian
-// framebuffer). Rebuilt from color_index whenever the palette changes (combineLutRebuild()).
-static uint32_t gComboLUT[256];
-void combineLutRebuild() {
+// Palette index pair -> two native RGB565 pixels (little-endian fb: even px low).
+// The palette applies at DECODE now, so a portal edit needs NO redraw — just a
+// LUT rebuild + a full re-flush (gFlush.invalidate()).
+static uint32_t gPair565c[256];
+static void rgbRebuildPalette() {
   for (int b = 0; b < 256; b++)
-    gComboLUT[b] = (uint32_t)color_index[(b >> 4) & 0x0F] | ((uint32_t)color_index[b & 0x0F] << 16);
+    gPair565c[b] = (uint32_t)color_index[(b >> 4) & 0x0F] | ((uint32_t)color_index[b & 0x0F] << 16);
 }
 
-// Composite a 4-bit packed region: one byte (2 px) -> one combo-LUT load -> one aligned 32-bit
-// store. npix is even on every call (RGB_WIDTH, ND_TOP even), so the odd tail never runs.
-static inline void compositeRegion4(uint16_t *fb, const uint8_t *packed, int npix) {
-  uint32_t *fb32 = (uint32_t *)fb;
-  int nb = npix >> 1;
-  for (int b = 0; b < nb; b++) fb32[b] = gComboLUT[packed[b]];
-  if (npix & 1) fb[npix - 1] = color_index[packed[nb] >> 4];
-}
-
-// Composite canvas rows [cy0,cy1) -> framebuffer rows starting at fbRow0. Dual-mode
-// aware: a line still in RUN form composites as a handful of RGB565 fills (one
-// comboLUT pair per run — no canvas reads at all, and sky/mask rows become pure
-// 32-bit fills); FLAT lines take the packed byte-loop. NEVER calls getBuffer() —
-// that would flatten every run line and erase what dual-mode buys.
-static void compositeCanvasRows(uint16_t *fb0, MyCanvas8 *cv, int cy0, int cy1) {
-  for (int y = cy0; y < cy1; y++) {
-    uint16_t *frow = fb0 + (size_t)(y - cy0) * RGB_WIDTH;
-    const uint16_t *runs;
-    int nr = cv->lineRunList(y, &runs);
-    if (nr < 0) { compositeRegion4(frow, cv->lineBytes(y), RGB_WIDTH); continue; }
-    int x = 0;
-    for (int k = 0; k < nr; k++) {
-      uint8_t c  = (uint8_t)(runs[k] & 0x0F);
-      int     xe = (k + 1 < nr) ? (int)(runs[k + 1] >> 4) : RGB_WIDTH;
-      uint16_t px = color_index[c];
-      if ((x & 1) && x < xe) frow[x++] = px;         // odd lead pixel
-      uint32_t pair = gComboLUT[(c << 4) | c];
-      uint32_t *o32 = (uint32_t *)(frow + x);        // fb rows are 4-aligned; x is even
-      for (int t = (xe - x) >> 1; t > 0; t--) *o32++ = pair;
-      x += (xe - x) & ~1;
-      if (x < xe) frow[x++] = px;                    // odd tail pixel
-    }
-  }
-}
-
-// Composite ND canvas rows [r0,r1) -> framebuffer. Used to SPLIT the ND composite across both
-// cores (core0 the top half, core1 the bottom half) so the idle-after-PFD core1 helps drain the
-// PSRAM-write latency in parallel. Regions are disjoint -> no race. ND_SPLIT chosen on an even
-// pixel boundary so the 4-bit byte offset is exact.
-// 50/50 split (core0 top, core1 bottom). Tested 2/3 toward core0 -> no measurable change (the
-// frame is gated by the ND draw + parallel-composite contention, not the split ratio).
-#define ND_SPLIT (ND_CANVAS_H / 2)
-static inline void compositeNdRange(int r0, int r1) {
-  uint16_t *fb = gRgb->getFramebuffer() + RGB_WIDTH * (ND_TOP + r0);
-  if (gCmbNd->packed4) { compositeCanvasRows(fb, gCmbNd, r0, r1); return; }
-  compositeRegion8(fb, gCmbNd->getBuffer() + (size_t)RGB_WIDTH * r0, RGB_WIDTH * (r1 - r0));
-}
+static PackFlush  gFlush;
+static uint8_t   *gComp = nullptr;                 // RGB_HEIGHT x CMB_SLOT (persistent)
+static uint16_t  *gLens = nullptr;
+static SemaphoreHandle_t gNdFresh = nullptr;       // staged ND ready for pickup
+static uint8_t   *gNdStage[2]    = {nullptr, nullptr};
+static uint16_t  *gNdStageLen[2] = {nullptr, nullptr};
+static volatile int gNdStageIdx  = 0;
+static volatile int gNdSkips     = 0;
+static state gCmbSnap;                             // core 1's PFD snapshot
+static state gNdSnap;                              // core 0's own ND snapshot
 
 void ndDrawTask(void *params) {
+  init_state(&gNdSnap);
+  int sb = 0;
   for (;;) {
-    xSemaphoreTake(gNdStart, portMAX_DELAY);
+    getState(&gNdSnap);
+    if (!ndFrameChanged(&gNdSnap)) { gNdSkips++; vTaskDelay(2); continue; }
     unsigned long t0 = micros();
-    drawNavigationDisplay(gCmbNd, &gCmbSnap);
-    unsigned long tDraw = micros();
-#if ND_SPLIT_COMPOSITE
-    xSemaphoreGive(gNdDrawDone);                 // release core1 to composite the bottom half
-    compositeNdRange(0, ND_SPLIT);               // core0 composites the TOP half
-#else
-    uint16_t *ndfb = gRgb->getFramebuffer() + RGB_WIDTH * ND_TOP;
-    if (gCmbNd->packed4) compositeCanvasRows(ndfb, gCmbNd, 0, ND_CANVAS_H);
-    else                 compositeRegion8(ndfb, gCmbNd->getBuffer(), RGB_WIDTH * ND_CANVAS_H);
-#endif
-    gNdDrawUs = tDraw - t0;            // ND draw (map+compass)
-    gNdBlitUs = micros() - tDraw;      // ND composite (incl. wait/half) -> framebuffer
-    xSemaphoreGive(gNdDone);
+    drawNavigationDisplay(gCmbNd, &gNdSnap);
+    unsigned long t1 = micros();
+    gCmbNd->encodeFrame(gNdStage[sb], gNdStageLen[sb], CMB_SLOT, 0, ND_CANVAS_H);
+    gNdDrawUs = micros() - t0;
+    gNdBlitUs = t1 - t0;               // telemetry "nd_blit=": draw-only share
+    gNdStageIdx = sb;
+    xSemaphoreGive(gNdFresh);
+    static unsigned long lastNd = 0;   // nd_fps = actual ND redraw rate
+    unsigned long nn = millis();
+    if (lastNd && nn > lastNd) gNdFps = 0.9f * gNdFps + 0.1f * (1000.0f / (nn - lastNd));
+    lastNd = nn;
+    sb ^= 1;
   }
 }
 
-// Render loop: PFD (no compass) into the top band, ND/compass into the bottom,
-// each converted indexed->RGB565 straight into its framebuffer region.
 void combinedTask(void *params) {
   init_state(&gCmbSnap);
-  gNdStart = xSemaphoreCreateBinary();
-  gNdDone  = xSemaphoreCreateBinary();
-  gNdDrawDone = xSemaphoreCreateBinary();
+  gNdFresh = xSemaphoreCreateBinary();
+  gComp = (uint8_t *)heap_caps_malloc((size_t)RGB_HEIGHT * CMB_SLOT, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  gLens = (uint16_t *)heap_caps_malloc(RGB_HEIGHT * sizeof(uint16_t), MALLOC_CAP_INTERNAL);
+  memset(gLens, 0, RGB_HEIGHT * sizeof(uint16_t));
+  for (int b = 0; b < 2; b++) {
+    gNdStage[b]    = (uint8_t *)heap_caps_malloc((size_t)ND_CANVAS_H * CMB_SLOT,
+                                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    gNdStageLen[b] = (uint16_t *)heap_caps_malloc(ND_CANVAS_H * sizeof(uint16_t), MALLOC_CAP_INTERNAL);
+  }
+  gFlush.begin((uint8_t *)heap_caps_malloc((size_t)RGB_HEIGHT * CMB_SLOT, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
+               (uint16_t *)heap_caps_malloc(RGB_HEIGHT * sizeof(uint16_t), MALLOC_CAP_INTERNAL),
+               RGB_HEIGHT, CMB_SLOT);
+  rgbRebuildPalette();
   xTaskCreatePinnedToCore(ndDrawTask, "ndDraw", STACK_ND, NULL, PRIO_ND, NULL, CORE_SENSORS);
   unsigned long prevTime = millis();
   for (;;) {
@@ -395,44 +350,40 @@ void combinedTask(void *params) {
     vTaskDelay(200);
     continue;
 #endif
-    // The palette is baked into the framebuffer at COMPOSITE time on this board, so a
-    // portal palette edit must force an ND recomposite — the skip would otherwise hold
-    // the ND's old colors indefinitely on a quiescent bench.
-    bool palEdit = gPaletteDirty;
-    if (palEdit) { combineLutRebuild(); gPaletteDirty = false; }
-    getState(&gCmbSnap);
-
-    // Skip the whole ND pass when its inputs hash unchanged (shared ndFrameChanged,
-    // which also quantizes the snapshot heading so drawn == keyed; the hardware-proven
-    // BOARD_D logic). The LCD_CAM framebuffer persists, so a skipped frame simply
-    // leaves the ND rows as they are — no copy needed at all.
-    bool ndRedraw = ndFrameChanged(&gCmbSnap) || palEdit;
-    if (ndRedraw) {                          // nd_fps telemetry = ND REDRAW rate (skips lower it)
-      static unsigned long lastNd = 0; unsigned long nn = millis();
-      if (lastNd && nn > lastNd) gNdFps = 0.9f * gNdFps + 0.1f * (1000.0f / (nn - lastNd));
-      lastNd = nn;
+    if (gPaletteDirty) {                       // palette applies at decode: rebuild the
+      gPaletteDirty = false;                   // LUT and re-flush everything — no redraw
+      rgbRebuildPalette();
+      gFlush.invalidate();
     }
-
+    getState(&gCmbSnap);
     unsigned long t0 = micros();
-    if (ndRedraw) xSemaphoreGive(gNdStart);   // core 0: draw ND + composite its region, in parallel
+
     drawHorizonDisplay(gCmbPfd, gCmbIncMap, &gCmbSnap, /*showCompass*/ false);
+    gCmbPfd->encodeFrame(gComp, gLens, CMB_SLOT, 0, ND_TOP);
     unsigned long tPfd = micros();
 
-    // Composite the PFD region on this core (core 0 handles the ND region). Only the top
-    // ND_TOP rows are written; the ND owns the rest (its overlap covers the PFD's black bottom).
-    if (gCmbPfd->packed4) compositeCanvasRows(gRgb->getFramebuffer(), gCmbPfd, 0, ND_TOP);
-    else                  compositeRegion8(gRgb->getFramebuffer(), gCmbPfd->getBuffer(), RGB_WIDTH * ND_TOP);
-    gPfdBlitUs = micros() - tPfd;             // PFD composite (LUT -> framebuffer)
-
-    if (ndRedraw) {
-#if ND_SPLIT_COMPOSITE
-      xSemaphoreTake(gNdDrawDone, portMAX_DELAY);   // wait until the ND DRAW is done...
-      compositeNdRange(ND_SPLIT, ND_CANVAS_H);      // ...then composite the ND BOTTOM half here (parallel)
-#endif
-      xSemaphoreTake(gNdDone, portMAX_DELAY);   // ND draw + (core0's half of the) composite finished
+    // ND region: adopt the newest staged map (encoded rows, small). The comp buffer
+    // is persistent, so an un-adopted frame leaves the ND rows byte-identical and
+    // PackFlush skips them without touching the framebuffer.
+    if (xSemaphoreTake(gNdFresh, 0) == pdTRUE) {
+      int si = gNdStageIdx;
+      uint8_t *dst = gComp + (size_t)ND_TOP * CMB_SLOT;
+      for (int y = 0; y < ND_CANVAS_H; y++)
+        memcpy(dst + (size_t)y * CMB_SLOT, gNdStage[si] + (size_t)y * CMB_SLOT, gNdStageLen[si][y]);
+      memcpy(gLens + ND_TOP, gNdStageLen[si], ND_CANVAS_H * sizeof(uint16_t));
     }
-    gRgb->flush();
-    gPfdDrawUs = micros() - t0;
+
+    // Dirty rows -> decode straight into the scanned framebuffer (no window, no
+    // bounce — the "panel push" here IS the composite).
+    uint16_t *fb = gRgb->getFramebuffer();
+    gFlush.flush(gComp, gLens, /*gap*/ 0, [&](int y0, int y1) {
+      for (int y = y0; y <= y1; y++)
+        prle_decode_lut32(gComp + (size_t)y * CMB_SLOT, gLens[y], RGB_WIDTH,
+                          (uint32_t *)(fb + (size_t)y * RGB_WIDTH), gPair565c);
+    });
+    gRgb->flush();                             // cache writeback for the LCD DMA
+    gPfdBlitUs = micros() - tPfd;              // telemetry "blit=": adopt + dirty flush
+    gPfdDrawUs = tPfd - t0;                    // PFD draw + encode
 
     unsigned long now = millis();
     unsigned long dt  = now - prevTime;

@@ -633,7 +633,7 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
   // advances by a constant step; only the per-column base and that step depend
   // on the rotation. Texture-coordinate stepping is in logical space and so is
   // rotation-independent.
-#if (BOARD_C || BOARD_D) && !defined(SVG_RENDER)
+#ifndef SVG_RENDER
   // Dual-mode canvases: the sampler below pokes raw bytes, so the attitude band's
   // rows must be FLAT first (tape spans drawn on those rows as run-lists get
   // rendered; rows outside the band stay run-form and encode near-free).
@@ -660,9 +660,9 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
               : (rot == 2) ? -nativeW
                            :  1;            // rot == 3
 
-#if (BOARD_C || BOARD_D) && !defined(SVG_RENDER)
+#ifndef SVG_RENDER
   if (canvas->packed4) {
-    // ---- ROW-MAJOR fixed-point sampler (packed4, rot 0 — the combined panels) ----
+    // ---- ROW-MAJOR fixed-point sampler (packed4, rot 0 — every device board) ----
     // Walk screen ROWS so output is sequential BYTES (two samples packed per store, no
     // read-modify-write except the odd edges), and step the texture coords in 16.16
     // fixed point (two integer adds per pixel instead of two float adds + casts).

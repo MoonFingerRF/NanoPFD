@@ -140,9 +140,10 @@ ND, and the orange `PROXIMITY` flag lights when any target is heard.
 - **Two-core pipeline.** One core draws + encodes the PFD and pushes the previous frame; the
   other draws + encodes the ND — which is **skipped entirely** on frames where nothing it
   shows has changed (heading quantized to a sub-pixel 0.25°, position to ~0.3 m).
-- **Per-panel drivers stay thin**: split-polling QSPI RGB332 + per-line RLE for the AMOLED
-  (NanoGFX's `RM690B0`), LCD_CAM RGB565 composite for the 2.8B, dual SPI blits for the
-  1.69″ pair.
+- **One pipeline for every panel type**: draw → encode → dirty-row flush, with only the
+  last step differing — split-polling QSPI RGB332 for the AMOLED (NanoGFX `RM690B0`),
+  dirty rows decoded straight into the scanned LCD_CAM framebuffer for the 2.8B, and
+  split-polling SPI RGB565 for the dual 1.69″ pair (NanoGFX `ST7789`).
 - **The map is a per-LOD pyramid** generated offline (one dataset per zoom level, each with
   its own simplification), grid-culled so a frame only touches what's on screen, with
   segments clipped to the compass circle analytically before rasterizing.
