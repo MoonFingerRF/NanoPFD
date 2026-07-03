@@ -21,6 +21,64 @@
 //  Select in config.h: PIPE_BENCH 0=off, 1=BOARD_A pipeline, 2=BOARD_C pipeline.
 // ============================================================================
 #include "config.h"
+#if BOARD_D && (PIPE_BENCH || BENCH_MOTION)
+#include "State.h"
+
+// ---------------------------------------------------------------------------
+//  BENCH_MOTION: overwrite the shared state with a continuously-flying
+//  trajectory AFTER the real sensors were read (their I2C/UART traffic and
+//  radio contention stay), so every frame differs — the ND never skips, the
+//  dirty-row flushes carry real in-flight loads, and fps numbers are the
+//  honest "everything moving" case on ANY board's pipeline:
+//    25 deg rolling + 8 deg pitching, 9 deg/s turn (3x standard rate),
+//    120 kt ground speed integrated across the chart (real map translation,
+//    LOD/medroads churn), breathing altitude/VSI/airspeed/g, moving slip
+//    ball, and two orbiting Remote ID targets.
+// ---------------------------------------------------------------------------
+void benchMotion(state *s) {
+  const float D2R = 0.0174533f;
+  float t = millis() * 1e-3f;
+  static float lat = MAP_DEFAULT_LAT, lon = MAP_DEFAULT_LON;
+  static unsigned long lastMs = 0;
+  unsigned long now = millis();
+  float dt = lastMs ? (now - lastMs) * 1e-3f : 0.0f;
+  lastMs = now;
+
+  float roll  = 25.0f * sinf(t * 0.9f);
+  float pitch =  8.0f * sinf(t * 0.55f);
+  float cr = cosf(roll * D2R), sr = sinf(roll * D2R);
+  float cp = cosf(pitch * D2R), sp = sinf(pitch * D2R);
+  s->gx = sr * cp; s->gy = -cr * cp; s->gz = sp;     // down vector: bank/pitch as above
+  s->heading = fmodf(t * 9.0f, 360.0f);
+  s->IMU = true;
+  s->g = 1.0f + 0.25f * sinf(t * 1.3f);
+  if (s->g > s->max_g) s->max_g = s->g;
+  s->ax = 2.0f * sinf(t * 0.7f); s->ay = 9.8f; s->az = 0;     // slip-ball wobble
+
+  s->alt = 3500.0f + 400.0f * sinf(t * 0.10f);
+  s->vertical_speed = 400.0f * 0.10f * cosf(t * 0.10f) * 60.0f;
+  s->air_speed    = 115.0f + 15.0f * sinf(t * 0.20f);
+  s->ground_speed = 120.0f + 10.0f * sinf(t * 0.15f);
+  s->ground_track = fmodf(s->heading + 8.0f, 360.0f);
+  s->BPS = s->ASI = true;
+
+  float v = s->ground_speed * 0.51444f;              // kt -> m/s, integrate along track
+  lat += v * cosf(s->ground_track * D2R) * dt / 111320.0f;
+  lon += v * sinf(s->ground_track * D2R) * dt / (111320.0f * cosf(lat * D2R));
+  s->lat = s->last_lat = lat; s->lon = s->last_lon = lon;
+  s->gps_alt = s->alt; s->GPS = true; s->has_pos = true; s->sats = 14;
+  s->home_lat = MAP_DEFAULT_LAT; s->home_lon = MAP_DEFAULT_LON;
+
+  s->n_rid = 2; s->n_rid_seen = 2;                   // two orbiting drones
+  for (int i = 0; i < 2; i++) {
+    float a = t * (0.25f + 0.12f * i) + i * 2.7f;
+    s->rid[i].lat = lat + 0.012f * cosf(a);
+    s->rid[i].lon = lon + 0.015f * sinf(a);
+    s->rid[i].alt_ft = 250 + 90 * i;
+  }
+}
+#endif // BOARD_D && (PIPE_BENCH || BENCH_MOTION)
+
 #if BOARD_D && PIPE_BENCH
 
 #include <Wire.h>

@@ -487,6 +487,10 @@ extern volatile float gBaroInHg;
 // hardware for real timing — 1 = BOARD_A (phantom ST7789s on free pins),
 // 2 = BOARD_C (PSRAM framebuffer). 0 = normal. See PipeBench.ino.
 #define PIPE_BENCH         0
+// BENCH_MOTION (BOARD_D hardware): overwrite the state with a continuously-flying
+// trajectory after the real sensor reads — every frame differs, so fps numbers are
+// the honest all-moving case. Combine with PIPE_BENCH for the A/C pipelines.
+#define BENCH_MOTION       0
 #define DEBUG_SERIAL       1     // 1 = stream fps / battery telemetry over USB
 #define DEBUG_PRINT_MS     500   // telemetry interval
 

@@ -265,6 +265,9 @@ void sensorTask(void *params) {
       lastSlow = now;
     }
     updateIMU(&gLocal);            // IMU as fast as it streams (FIFO drained each loop)
+#if BOARD_D && BENCH_MOTION
+    { void benchMotion(state *); benchMotion(&gLocal); }   // bench: fake all-moving data
+#endif
     flightLogTick(&gLocal);        // 10 Hz flight-log sample (self-throttled)
     setState(&gLocal);
     gSensCount++;                  // publish-rate counter (telemetry)
