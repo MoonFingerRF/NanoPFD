@@ -114,25 +114,32 @@ void updateASI(state *s) {
 unsigned long vs_last_time = 0;     // millis() of the previous VS sample
 float         vs_last_alt  = 0;     // altitude (ft) at the previous VS sample
 
+// Probe + configure the baro. Shared by boot init and the runtime auto-recovery.
+// The Adafruit BMP390 breakout sits at 0x77; the GY-912's BMP388 is at 0x76.
+static bool bpsBegin() {
+  if (!(bmp.begin_I2C(0x77) || bmp.begin_I2C(0x76))) return false;
+  bmp.setPressureOversampling(BMP3_OVERSAMPLING_4X);
+  bmp.setIIRFilterCoeff(BMP3_IIR_FILTER_COEFF_3);
+  bmp.setOutputDataRate(BMP3_ODR_50_HZ);
+  return true;
+}
+
 void initBPS(state *s) {
-  // The Adafruit BMP390 breakout sits at 0x77; the GY-912's BMP388 is at 0x76.
-  // The BMP3xx driver handles both chips — try each address so either board works.
-  s->BPS = bmp.begin_I2C(0x77) || bmp.begin_I2C(0x76);
-
-  if (s->BPS) {
-    bmp.setPressureOversampling(BMP3_OVERSAMPLING_4X);
-    bmp.setIIRFilterCoeff(BMP3_IIR_FILTER_COEFF_3);
-    bmp.setOutputDataRate(BMP3_ODR_50_HZ);
-  }
-
+  s->BPS = bpsBegin();
   vs_last_time = 0;
-
   bmp.performReading();
 }
 
 void updateBPS(state *s) {
+  static unsigned long lastOkMs = 0;
   if (bmp.performReading()) {
-    float new_alt = s->alt * (1 - gAlphaAlt) + gAlphaAlt * 3.28084 * bmp.readAltitude(gBaroInHg * 33.8639f);
+    // Altitude from THIS reading's pressure (bmp.pressure, Pa). The old
+    // readAltitude() call fired a SECOND conversion on the shared bus whose
+    // failure returned garbage straight into the altitude EMA — and doubled
+    // the baro's I2C traffic for nothing. Same barometric formula.
+    float hPa = bmp.pressure / 100.0f;
+    float altM = 44330.0f * (1.0f - powf(hPa / (gBaroInHg * 33.8639f), 0.1903f));
+    float new_alt = s->alt * (1 - gAlphaAlt) + gAlphaAlt * 3.28084f * altM;
 
     // Vertical speed = d(altitude)/dt, expressed in ft/min and smoothed.
     unsigned long now = millis();
@@ -148,7 +155,21 @@ void updateBPS(state *s) {
 
     s->alt = new_alt;
     s->BPS = true;
+    lastOkMs = millis();
   } else {
     s->BPS = false;
+    // AUTO-RECOVERY: a persistently failing chip (brownout, hot-plug glitch on
+    // the shared bus, crashed sensor) never comes back on its own — the old code
+    // just reported BPS=0 forever ("the altimeter eventually disconnects").
+    // After 2 s of failures, re-probe + reconfigure; paced so a genuinely absent
+    // chip only costs one probe per 2 s.
+    if (millis() - lastOkMs > 2000) {
+      if (bpsBegin()) {
+        vs_last_time = 0;              // restart the VS derivative cleanly
+        bmp.performReading();
+        USBSerial.println("[BPS] recovered: baro re-initialized");
+      }
+      lastOkMs = millis();
+    }
   }
 }
