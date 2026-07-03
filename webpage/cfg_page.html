@@ -317,6 +317,15 @@ var WP=[],MC={lat:39.1,lon:-84.5,scl:600},MG={lat:0,lon:0,ok:0},ploaded=false;
 // the old mapping felt ~4x too coarse) jump ~2 LODs finer, tapering back toward the old cost
 // profile at deep zoom where the extra vertices aren't worth the wire traffic.
 var COARSE=null,BASE=null,baseReq=0,baseTimer=null;
+// Device ND palette (RGB565 -> hex) so the web map matches the glass cockpit exactly.
+var C_WATER='#000063',C_BORDER='#ffffff',C_STATE='#adaaad',C_ROAD='#424142',C_RIVER='#00aaff',
+    C_RESTR='#ff0000',C_MROAD='#212021',C_COAST='#d68608',C_GLIDE='#ffff00',C_RWY='#ffffff',
+    C_TWR='#0000ff',C_NTWR='#ff00ff',C_NAV='#0000ff',C_CLOSED='#adaaad',C_CITY='#ffffff',C_LMK='#ffff00',
+    RING_COL=['#00ffff','#00ff00','#ffff00','#adaaad','#ff0000'];  // large,med,small,closed,restricted
+function dsh(x,on){x.setLineDash(on?[3,3]:[])}
+// ChartPolyType: 0 border,1 state,2 interstate,3 highway,4 river,5 lake,6 restricted (matches drawChart)
+function polyCol(t){return t===2?C_ROAD:t===4?C_RIVER:t===6?C_RESTR:t===1?C_STATE:C_BORDER}
+function polyDash(t){return t===1||t===6}
 function lodForScale(){var s=MC.scl;return s<27?0:s<67?1:s<156?2:s<400?3:s<1800?4:s<4200?5:6}
 function viewBox(rc,f){var a=llOf(0,0,rc),b=llOf(rc.width,rc.height,rc);   // a=top-left, b=bottom-right
 var dla=(a.lat-b.lat)*f,dlo=(b.lon-a.lon)*f;
@@ -330,7 +339,8 @@ if(BASE&&BASE.lod===lod&&boxCovers(BASE,rc))return;    // current layer already 
 var box=viewBox(rc,0.4),id=++baseReq;                  // fetch a padded viewport so small pans reuse it
 fetch('/basemap?lod='+lod+'&la0='+box.la0.toFixed(4)+'&la1='+box.la1.toFixed(4)+'&lo0='+box.lo0.toFixed(4)+'&lo1='+box.lo1.toFixed(4))
 .then(function(r){return r.ok?r.json():null}).then(function(d){if(id!==baseReq||!d)return;   // superseded/failed
-BASE={lod:lod,la0:box.la0,la1:box.la1,lo0:box.lo0,lo1:box.lo1,p:d.p||[],a:d.a||[]};drawMap()}).catch(function(){})}
+BASE={lod:lod,la0:box.la0,la1:box.la1,lo0:box.lo0,lo1:box.lo1,
+w:d.w||[],p:d.p||[],s:d.s||[],mr:d.mr||[],rg:d.rg||[],rw:d.rw||[],a:d.a||[]};drawMap()}).catch(function(){})}
 function scheduleBase(){clearTimeout(baseTimer);baseTimer=setTimeout(ensureBase,90)}
 function coslat(){return Math.cos(MC.lat*Math.PI/180)}
 function pxOf(la,lo,rc){return{x:rc.width/2+(lo-MC.lon)*coslat()*MC.scl,y:rc.height/2-(la-MC.lat)*MC.scl}}
@@ -342,27 +352,38 @@ if(d.gps){MG={lat:+d.gps.lat,lon:+d.gps.lon,ok:d.gps.ok?1:0}}
 if(d.def){MC.lat=+d.def.lat;MC.lon=+d.def.lon}
 if(WP.length){var la=0,lo=0;WP.forEach(function(w){la+=w.lat;lo+=w.lon});MC.lat=la/WP.length;MC.lon=lo/WP.length}
 else if(MG.ok){MC.lat=MG.lat;MC.lon=MG.lon}
-wpList();if(!COARSE)fetch('/basemap?lod=1').then(function(r){return r.ok?r.json():null}).then(function(b){COARSE=b||{p:[],a:[]};drawMap()}).catch(function(){COARSE={p:[],a:[]};drawMap()});else drawMap()
+wpList();if(!COARSE)fetch('/basemap?lod=1').then(function(r){return r.ok?r.json():null}).then(function(b){COARSE=b||{};drawMap()}).catch(function(){COARSE={};drawMap()});else drawMap()
 }).catch(function(){ploaded=true;wpList();drawMap()})}
-function drawBase(x,rc){
-function drawLn(ln){x.beginPath();for(var i=0;i<ln.length;i+=2){var p=pxOf(ln[i],ln[i+1],rc);i?x.lineTo(p.x,p.y):x.moveTo(p.x,p.y)}x.stroke()}
-// exactly ONE basemap layer is drawn — the detail layer when we have it, else the coarse
-// overview — so two different-resolution coastlines never ghost on top of each other.
-var lod=lodForScale(),layer=(lod>1&&BASE)?BASE:COARSE;
-if(layer&&layer.p){x.strokeStyle=(layer===COARSE)?'#232f38':'#2d3c48';x.lineWidth=1;layer.p.forEach(drawLn)}
-var aps=(layer&&layer.a)?layer.a:[];
-x.fillStyle='#39505f';x.font='9px monospace';
-aps.forEach(function(ap){var p=pxOf(ap.lat,ap.lon,rc);
-if(p.x<-20||p.x>rc.width+20||p.y<-20||p.y>rc.height+20)return;
-x.beginPath();x.arc(p.x,p.y,2,0,7);x.fill();if(MC.scl>500&&ap.n)x.fillText(ap.n,p.x+4,p.y+3)})}
+// Draw ONE chart layer (COARSE overview or the current BASE detail) with the ND's own draw
+// order and colors: water fill, polylines, medium roads, segments, rings, runways, points.
+function drawLayer(x,rc,L){
+if(!L)return;
+function path(a,i0){x.beginPath();for(var i=i0;i<a.length;i+=2){var p=pxOf(a[i],a[i+1],rc);i===i0?x.moveTo(p.x,p.y):x.lineTo(p.x,p.y)}}
+if(L.w&&L.w.length){x.fillStyle=C_WATER;L.w.forEach(function(pg){path(pg,0);x.closePath();x.fill()})}                    // water fills
+if(L.p){x.lineWidth=1;L.p.forEach(function(ln){x.strokeStyle=polyCol(ln[0]);dsh(x,polyDash(ln[0]));path(ln,1);x.stroke()});dsh(x,0)}  // coast/border/state/road/river/restricted
+if(L.mr&&L.mr.length){x.strokeStyle=C_MROAD;x.lineWidth=1;L.mr.forEach(function(ln){path(ln,0);x.stroke()})}             // medium/regional roads
+if(L.s){L.s.forEach(function(s){var t=s[0];x.strokeStyle=t===0?C_RIVER:t===2?C_COAST:C_GLIDE;dsh(x,t===1);var a=pxOf(s[1],s[2],rc),b=pxOf(s[3],s[4],rc);x.beginPath();x.moveTo(a.x,a.y);x.lineTo(b.x,b.y);x.stroke()});dsh(x,0)}  // rivers/coast/glidepath
+if(L.rg){var mpp=MC.scl/111320;L.rg.forEach(function(g){var rp=g[2]*mpp;if(rp<2)return;var c=pxOf(g[0],g[1],rc);x.strokeStyle=RING_COL[g[3]]||C_RESTR;dsh(x,1);x.beginPath();x.arc(c.x,c.y,rp,0,7);x.stroke()});dsh(x,0)}  // airport distance rings
+if(L.rw){x.strokeStyle=C_RWY;x.lineWidth=1;var cl=coslat();L.rw.forEach(function(r){var hr=r[2]*Math.PI/180,hf=r[3]/2,dN=hf*Math.cos(hr),dE=hf*Math.sin(hr);var a=pxOf(r[0]+dN/111320,r[1]+dE/(111320*cl),rc),b=pxOf(r[0]-dN/111320,r[1]-dE/(111320*cl),rc);x.beginPath();x.moveTo(a.x,a.y);x.lineTo(b.x,b.y);x.stroke()})}  // runways
+if(L.a)drawPoints(x,rc,L.a)}
+function drawPoints(x,rc,A){var lab=MC.scl>1200;x.font='9px monospace';x.textAlign='left';
+A.forEach(function(a){var p=pxOf(a[0],a[1],rc),t=a[2],r=3;
+if(p.x<-8||p.x>rc.width+8||p.y<-8||p.y>rc.height+8)return;
+if(t===0){x.strokeStyle=C_TWR;x.beginPath();x.arc(p.x,p.y,r,0,7);x.stroke();x.fillStyle=C_TWR;x.fillRect(p.x-0.5,p.y-0.5,1.5,1.5)}   // towered
+else if(t===1){x.strokeStyle=C_NTWR;x.beginPath();x.arc(p.x,p.y,r,0,7);x.stroke()}                                                  // non-towered
+else if(t===2){x.strokeStyle=C_NAV;x.beginPath();x.moveTo(p.x,p.y-r);x.lineTo(p.x+r,p.y);x.lineTo(p.x,p.y+r);x.lineTo(p.x-r,p.y);x.closePath();x.stroke()}  // navaid diamond
+else if(t===4){x.strokeStyle=C_CLOSED;x.beginPath();x.moveTo(p.x-r,p.y-r);x.lineTo(p.x+r,p.y+r);x.moveTo(p.x-r,p.y+r);x.lineTo(p.x+r,p.y-r);x.stroke()}     // closed = grey X
+else if(t===5){x.fillStyle=C_CITY;x.beginPath();x.arc(p.x,p.y,1.5,0,7);x.fill()}                                                    // city dot
+else{x.fillStyle=C_LMK;x.fillRect(p.x-2,p.y-2,4,4)}                                                                                 // landmark
+if(lab&&a[3]&&t<=2){x.fillStyle='#cbd8e2';x.fillText(a[3],p.x+5,p.y+3)}})}
 function drawMap(){var cv=$('pmap');if(!cv)return;var w=cv.clientWidth,h=cv.clientHeight;cv.width=w;cv.height=h;
-var x=cv.getContext('2d'),rc={width:w,height:h};x.clearRect(0,0,w,h);
+var x=cv.getContext('2d'),rc={width:w,height:h};x.fillStyle='#000';x.fillRect(0,0,w,h);   // land = black, like the ND
 var step=MC.scl>2500?0.1:MC.scl>800?0.25:MC.scl>300?1:5;
-x.strokeStyle='#141a1f';x.lineWidth=1;x.fillStyle='#3a444d';x.font='9px monospace';x.textAlign='left';
+x.strokeStyle='#0e141a';x.lineWidth=1;x.fillStyle='#2b3540';x.font='9px monospace';x.textAlign='left';   // faint lat/lon graticule
 var tl=llOf(0,0,rc),br=llOf(w,h,rc);
 for(var lo=Math.ceil(tl.lon/step)*step;lo<br.lon;lo+=step){var p=pxOf(MC.lat,lo,rc);x.beginPath();x.moveTo(p.x,0);x.lineTo(p.x,h);x.stroke();x.fillText(lo.toFixed(2),p.x+2,h-3)}
 for(var la=Math.floor(tl.lat/step)*step;la>br.lat;la-=step){var p=pxOf(la,MC.lon,rc);x.beginPath();x.moveTo(0,p.y);x.lineTo(w,p.y);x.stroke();x.fillText(la.toFixed(2),2,p.y-2)}
-drawBase(x,rc);scheduleBase();   // stream the visible detail layer for this zoom/pan
+drawLayer(x,rc,(lodForScale()>1&&BASE)?BASE:COARSE);scheduleBase();   // one layer, ND colors; stream the visible detail
 if(MG.ok){var g=pxOf(MG.lat,MG.lon,rc);x.fillStyle='#37d067';x.beginPath();x.arc(g.x,g.y,4,0,7);x.fill();x.fillText('GPS',g.x+6,g.y+3)}
 x.strokeStyle='#fd6800';x.lineWidth=2;x.beginPath();
 WP.forEach(function(wp,i){var p=pxOf(wp.lat,wp.lon,rc);i?x.lineTo(p.x,p.y):x.moveTo(p.x,p.y)});x.stroke();

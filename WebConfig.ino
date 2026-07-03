@@ -396,12 +396,19 @@ static void cfgHandlePlanPost() {
   cfgServer.send(200, "text/plain", String(n) + " waypoints");
 }
 
-// GET /basemap?lod=N&la0=&la1=&lo0=&lo1= -> {p:[[la,lo,...],...], a:[{lat,lon,n}]}:
-// the polylines + airports of LOD N (0 = national coast/borders .. 6 = finest) whose
-// bounding box intersects the requested lat/lon window. The editor streams higher LODs
-// as it zooms in and only ever asks for the tile currently in view, so a national
-// overview stays tiny and fine detail is fetched a tile at a time (never the whole
-// 8600-polyline finest layer at once). Defaults (no params) = the old coarse basemap.
+static inline void bmFlush(String &c) { if (c.length() > 1500) { cfgServer.sendContent(c); c = ""; } }
+
+// GET /basemap?lod=N&la0=&la1=&lo0=&lo1= -> the LOD-N chart features whose bbox intersects
+// the requested window, as the SAME layers the device ND draws so the web map can match it:
+//   w  water fills   [[la,lo,...],...]            (dark blue)
+//   p  polylines     [[type,la,lo,...],...]       (type = ChartPolyType: border/state/road/river/lake/restricted)
+//   s  segments      [[type,la1,lo1,la2,lo2],...] (river/glidepath/coast), lod>=3
+//   mr medium roads  [[la,lo,...],...]            (the dense street layer), close zoom only (lod>=5)
+//   rg airport rings [[la,lo,rad_m,type],...]     lod>=3
+//   rw runways       [[la,lo,hdg,len_m],...]      lod>=4
+//   a  point symbols [[la,lo,type,"id"],...]      (ChartPtType: twr/ntwr/navaid/landmark/closed/city)
+// The editor streams the visible viewport at the zoom-appropriate LOD in one request; heavy
+// layers gate by LOD so a national overview stays small. Defaults (no params) = whole world.
 static void cfgHandleBasemap() {
   int lod = cfgServer.hasArg("lod") ? cfgServer.arg("lod").toInt() : 1;
   if (lod < 0) lod = 0; if (lod >= MAP_NLOD) lod = MAP_NLOD - 1;
@@ -422,33 +429,100 @@ static void cfgHandleBasemap() {
   cfgServer.setContentLength(CONTENT_LENGTH_UNKNOWN);
   cfgServer.send(200, "application/json", "");
   String chunk; chunk.reserve(1900);
-  chunk = "{\"lod\":" + String(lod) + ",\"p\":[";
-  const ChartPoly *POLYS = LOD_POLYS[lod]; int np = LOD_NPOLYS[lod]; bool pf = true;
-  for (int i = 0; i < np; i++) {
-    const ChartPoly &P = POLYS[i];
-    if (P.la1 < qla0 || P.la0 > qla1 || P.lo1 < qlo0 || P.lo0 > qlo1) continue;   // bbox cull
-    if (!pf) chunk += ","; pf = false;
-    chunk += "[";
-    for (int k = 0; k < P.n; k++) {
-      if (k) chunk += ","; chunk += String(P.pts[2 * k], 4); chunk += ","; chunk += String(P.pts[2 * k + 1], 4);
-      // flush mid-polyline too: a single coastline can carry >1000 points, which would
-      // otherwise balloon `chunk` to tens of KB before the per-polyline flush below.
-      if (chunk.length() > 1500) { cfgServer.sendContent(chunk); chunk = ""; }
+  chunk = "{\"lod\":" + String(lod);
+
+  // ---- water fills (ocean+lake) : "w":[[la,lo,...],...] . Ocean only zoomed out (its
+  // continent-spanning ring can't cull); lakes at every LOD. Client fills these dark blue.
+  chunk += ",\"w\":[";
+  { bool wf = true;
+    for (int pass = 0; pass < 2; pass++) {
+      if (pass == 0 && lod > 2) continue;                        // ocean: zoomed-out LODs only
+      const ChartFill *F = pass ? LOD_LAKE[lod] : LOD_OCEAN[lod];
+      int nf = pass ? LOD_NLAKE[lod] : LOD_NOCEAN[lod];
+      for (int i = 0; i < nf; i++) {
+        const ChartFill &W = F[i];
+        if (W.la1 < qla0 || W.la0 > qla1 || W.lo1 < qlo0 || W.lo0 > qlo1) continue;
+        if (!wf) chunk += ","; wf = false; chunk += "[";
+        for (int k = 0; k < W.n; k++) { if (k) chunk += ","; chunk += String(W.pts[2*k],4); chunk += ","; chunk += String(W.pts[2*k+1],4); bmFlush(chunk); }
+        chunk += "]"; bmFlush(chunk);
+      }
     }
-    chunk += "]";
-    if (chunk.length() > 1500) { cfgServer.sendContent(chunk); chunk = ""; }
   }
+
+  // ---- polylines : "p":[[type,la,lo,...],...] (type drives the color, matching the ND) ----
+  chunk += "],\"p\":[";
+  { const ChartPoly *POLYS = LOD_POLYS[lod]; int np = LOD_NPOLYS[lod]; bool pf = true;
+    // arrays are lat-sorted (la0): binary-search to the viewport band instead of scanning all N.
+    // -2 deg start margin covers long polylines (state/border) whose la0 is below the window.
+    for (int i = chartPolyLower(POLYS, np, qla0 - 2.0f); i < np && POLYS[i].la0 <= qla1; i++) {
+      const ChartPoly &P = POLYS[i];
+      if (P.la1 < qla0 || P.lo1 < qlo0 || P.lo0 > qlo1) continue;
+      if (!pf) chunk += ","; pf = false;
+      chunk += "["; chunk += String(P.type);
+      for (int k = 0; k < P.n; k++) { chunk += ","; chunk += String(P.pts[2*k],4); chunk += ","; chunk += String(P.pts[2*k+1],4); bmFlush(chunk); }
+      chunk += "]"; bmFlush(chunk);
+    }
+  }
+
+  // ---- line segments (river/glidepath/coast) : "s":[[type,la1,lo1,la2,lo2],...] ----
+  chunk += "],\"s\":[";
+  if (lod >= 3) { const ChartSeg *SEGS = LOD_SEGS[lod]; int ns = LOD_NSEGS[lod]; bool sf = true;
+    for (int i = 0; i < ns; i++) {
+      const ChartSeg &s = SEGS[i];
+      float a0 = min(s.lat1, s.lat2), a1 = max(s.lat1, s.lat2), o0 = min(s.lon1, s.lon2), o1 = max(s.lon1, s.lon2);
+      if (a1 < qla0 || a0 > qla1 || o1 < qlo0 || o0 > qlo1) continue;
+      if (!sf) chunk += ","; sf = false;
+      chunk += "[" + String(s.type) + "," + String(s.lat1,4) + "," + String(s.lon1,4) + "," + String(s.lat2,4) + "," + String(s.lon2,4) + "]"; bmFlush(chunk);
+    }
+  }
+
+  // ---- medium/regional roads (the dense street layer) : "mr":[[la,lo,...],...], close zoom ----
+  chunk += "],\"mr\":[";
+  if (lod >= 5) { bool mf = true; int mv = 0;   // binary-search the lat band; -0.1 deg covers a street's span.
+    // Hard vertex cap: the street layer is dense, so a wide viewport can't dump the whole region.
+    for (int i = chartPolyLower(MEDROADS, N_MEDROADS, qla0 - 0.1f); i < N_MEDROADS && MEDROADS[i].la0 <= qla1 && mv < 40000; i++) {
+      const ChartPoly &P = MEDROADS[i];
+      if (P.la1 < qla0 || P.lo1 < qlo0 || P.lo0 > qlo1) continue;
+      if (!mf) chunk += ","; mf = false; chunk += "[";
+      for (int k = 0; k < P.n; k++) { if (k) chunk += ","; chunk += String(P.pts[2*k],4); chunk += ","; chunk += String(P.pts[2*k+1],4); bmFlush(chunk); }
+      chunk += "]"; bmFlush(chunk); mv += P.n;
+    }
+  }
+
+  // ---- airport distance rings : "rg":[[la,lo,rad_m,type],...] ----
+  chunk += "],\"rg\":[";
+  if (lod >= 3) { const ChartRing *RG = LOD_RINGS[lod]; int nr = LOD_NRINGS[lod]; bool gf = true;
+    for (int i = 0; i < nr; i++) {
+      const ChartRing &g = RG[i];
+      if (g.lat < qla0 || g.lat > qla1 || g.lon < qlo0 || g.lon > qlo1) continue;
+      if (!gf) chunk += ","; gf = false;
+      chunk += "[" + String(g.lat,4) + "," + String(g.lon,4) + "," + String((int)g.rad_m) + "," + String(g.type) + "]"; bmFlush(chunk);
+    }
+  }
+
+  // ---- runways : "rw":[[la,lo,hdg,len_m],...] ----
+  chunk += "],\"rw\":[";
+  if (lod >= 4) { const ChartRwy *RW = LOD_RWYS[lod]; int nw = LOD_NRWYS[lod]; bool yf = true;
+    for (int i = 0; i < nw; i++) {
+      const ChartRwy &r = RW[i];
+      if (r.lat < qla0 || r.lat > qla1 || r.lon < qlo0 || r.lon > qlo1) continue;
+      if (!yf) chunk += ","; yf = false;
+      chunk += "[" + String(r.lat,4) + "," + String(r.lon,4) + "," + String((int)r.hdg) + "," + String((int)r.len_m) + "]"; bmFlush(chunk);
+    }
+  }
+
+  // ---- point symbols (airports/navaids/cities/landmarks) : "a":[[la,lo,type,"id"],...] ----
   chunk += "],\"a\":[";
-  const ChartPt *PTS = LOD_PTS[lod]; int na = LOD_NPTS[lod]; bool first = true;
-  for (int i = 0; i < na; i++) {
-    const ChartPt &pt = PTS[i];
-    if (pt.type == PT_CITY) continue;
-    if (pt.lat < qla0 || pt.lat > qla1 || pt.lon < qlo0 || pt.lon > qlo1) continue;   // bbox cull
-    if (!first) chunk += ","; first = false;
-    chunk += "{\"lat\":" + String(pt.lat, 4) + ",\"lon\":" + String(pt.lon, 4) + ",\"n\":\"";
-    jsonEsc(chunk, pt.id); chunk += "\"}";
-    if (chunk.length() > 1500) { cfgServer.sendContent(chunk); chunk = ""; }
+  { const ChartPt *PTS = LOD_PTS[lod]; int na = LOD_NPTS[lod]; bool af = true;
+    for (int i = 0; i < na; i++) {
+      const ChartPt &pt = PTS[i];
+      if (pt.lat < qla0 || pt.lat > qla1 || pt.lon < qlo0 || pt.lon > qlo1) continue;
+      if (!af) chunk += ","; af = false;
+      chunk += "[" + String(pt.lat,4) + "," + String(pt.lon,4) + "," + String(pt.type) + ",\"";
+      jsonEsc(chunk, pt.id); chunk += "\"]"; bmFlush(chunk);
+    }
   }
+
   chunk += "]}";
   cfgServer.sendContent(chunk);
   cfgServer.sendContent("");
