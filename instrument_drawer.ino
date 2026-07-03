@@ -204,7 +204,9 @@ float battery_voltage = 4.2;
 // inner bound = the r1 hole). The old version painted a full r2 DISC and then erased
 // ~95% of it with a disc + full-width rect + two triangles — ~180K pixel writes for a
 // ~3K-pixel widget, measured 11-13 ms/frame on BOARD_D. This is ~30 span fills.
-void drawTurnCoordinator(MyCanvas8 *canvas, float x, float y, float r1, float r2, float range, float angle) {
+// STATIC half of the turn coordinator (annulus + rounded end caps): lives in the
+// PFD template on the combined boards — see drawHorizonTemplate.
+void drawTurnCoordinatorFrame(MyCanvas8 *canvas, float x, float y, float r1, float r2, float range) {
   float c = cosf(range), s = sinf(range);
   float tanr = s / c;
   int   cx = (int)x, cy = (int)y;
@@ -230,10 +232,15 @@ void drawTurnCoordinator(MyCanvas8 *canvas, float x, float y, float r1, float r2
   float r = (r1 + r2) / 2.0f;
   canvas->fillCircle(x + r * s, y + r * c, 0.5f * (r2 - r1), IWHITE);   // rounded end caps
   canvas->fillCircle(x - r * s, y + r * c, 0.5f * (r2 - r1), IWHITE);
+}
+// DYNAMIC half: the slip ball + the centre marks (which the ball slides across, so
+// they must redraw after it every frame).
+void drawTurnCoordinatorBall(MyCanvas8 *canvas, float x, float y, float r1, float r2, float range, float angle) {
+  float r = (r1 + r2) / 2.0f;
   if (angle > range)  angle = range;
   if (angle < -range) angle = -range;
-  c = cosf(angle);
-  s = sinf(angle);
+  float c = cosf(angle);
+  float s = sinf(angle);
   canvas->fillCircle(x + r * s, y + r * c, 0.5f * (r2 - r1) - 1, IBLACK);  // the ball gap
   canvas->drawFastVLine(x - (r2 - r1) * 0.5f, y, r2 + 2, IBLACK);          // centre marks
   canvas->drawFastVLine(x + (r2 - r1) * 0.5f, y, r2 + 2, IBLACK);
@@ -451,7 +458,58 @@ volatile unsigned long gProfPfd[8];   // PROF: fill+tc / spdTape / spdBox / altT
 #define PFD_PROF(slot, t) do { (void)(t); } while (0)
 #endif
 
-void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool showCompass) {
+// ---- PFD STATIC TEMPLATE ----------------------------------------------------
+// The frame-invariant chrome: background, turn-coordinator annulus + caps, the
+// two tape verticals, the sky pointer, and the g-meter scale. Everything here is
+// drawn over black and nothing dynamic ever needs to appear beneath it, so the
+// combined boards render it ONCE, snapshot() the canvas, and restore() it each
+// frame instead of redrawing (drawHorizonDisplay skipStatic=true). All other
+// callers leave skipStatic=false and get the identical image with no template.
+// The attitude band is pre-flattened before the snapshot so the per-frame
+// flatten() in the attitude sampler is a no-op on restored frames.
+// Template-dirty trigger: gGmeterFs (the only runtime setting read here).
+void drawHorizonTemplate(MyCanvas8 *canvas) {
+  int width  = canvas->width();
+  int height = canvas->height();
+  canvas->textScale = lyt::txtScale(width);
+  int midPointX = width / 2;
+  int midPointY = height / 2;
+#if COMBINED_DISPLAY
+  midPointY -= PFD_SHIFT;   // matches drawHorizonDisplay's raised-PFD layout
+#endif
+  int stdW1 = 0.3 * height;
+  int stdW2 = 0.25 * height;
+
+  canvas->fillScreen(IBLACK);
+  drawTurnCoordinatorFrame(canvas, midPointX, midPointY, stdW1 + lyt::scaled(6, width),
+                           stdW1 + lyt::scaled(17, width), 3.14159265f / 12);
+  canvas->drawFastVLine(midPointX - stdW1, midPointY - stdW2, 2 * stdW2, IWHITE);   // speed tape
+  canvas->drawFastVLine(midPointX + stdW1, midPointY - stdW2, 2 * stdW2, IWHITE);   // alt tape
+  float skyW = 3.5 * lyt::txtScale(width), skyH = 7 * lyt::txtScale(width);
+  canvas->drawTriangle(midPointX, midPointY - stdW1, midPointX - skyW, midPointY - stdW1 - skyH,
+                       midPointX + skyW, midPointY - stdW1 - skyH, IWHITE);         // sky pointer
+  {                                            // g-meter scale (left edge)
+    int   gmX   = lyt::scaled(4, width);
+    int   gmTop = midPointY - stdW2;
+    int   gmBot = midPointY + stdW2;
+    float fs    = gGmeterFs;
+    int   span  = gmBot - gmTop;
+    canvas->drawFastVLine(gmX, gmTop, span, IWHITE);
+    for (int gi = 0; gi <= (int)fs; gi++) {
+      int ty   = gmBot - (int)(span * gi / fs);
+      int tlen = (gi % 2 == 0) ? lyt::scaled(7, width) : lyt::scaled(4, width);
+      canvas->drawFastHLine(gmX, ty, tlen, IWHITE);
+    }
+  }
+#ifndef SVG_RENDER
+  // Pre-flatten the attitude band: snapshot stores it flat, so restored frames
+  // skip the sampler's per-frame flatten/explode entirely.
+  if (canvas->packed4) canvas->flatten(midPointY - (stdW1 - 1), midPointY + stdW1);
+#endif
+}
+
+void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool showCompass,
+                        bool skipStatic) {
 #if BOARD_D && !defined(SVG_RENDER)
   unsigned long _pt = micros();
 #else
@@ -487,7 +545,7 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
   float topAngle = p / 3.0f;
 
   canvas->setFont();
-  canvas->fillScreen(IBLACK);
+  if (!skipStatic) drawHorizonTemplate(canvas);   // combined boards restore() it instead
 
   canvas->setTextColor(IWHITE);
   canvas->setTextSize(1);
@@ -498,16 +556,14 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
   static float tcx = 0, tcy = 1;
   tcx = tcx * (1 - ALPHA_TURNCOORD) + ALPHA_TURNCOORD * s->ax;
   tcy = tcy * (1 - ALPHA_TURNCOORD) + ALPHA_TURNCOORD * s->ay;
-  drawTurnCoordinator(canvas, midPointX, midPointY, stdW1 + lyt::scaled(6, width),
-                      stdW1 + lyt::scaled(17, width), p / 12, atan2(tcx, tcy));
+  drawTurnCoordinatorBall(canvas, midPointX, midPointY, stdW1 + lyt::scaled(6, width),
+                          stdW1 + lyt::scaled(17, width), p / 12, atan2(tcx, tcy));
   PFD_PROF(0, _pt);
 
   //draw speed
   float air_speed = 0;
   if (s->ASI)
     air_speed = cvtAsi(s->air_speed, gUnitAsi);
-
-  canvas->drawFastVLine(midPointX - stdW1, midPointY - stdW2, 2 * stdW2, IWHITE);
 
   int midSpeed = 5 * floor(air_speed / 5);
   for (int n = -5; n <= 5; n++) {
@@ -548,8 +604,6 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
   float alt = 0;
   if (s->BPS)
     alt = cvtAlt(s->alt, gUnitAlt);
-
-  canvas->drawFastVLine(midPointX + stdW1, midPointY - stdW2, 2 * stdW2, IWHITE);
 
   int midAlt = 10 * floor(alt / 10);
   for (int n = -6; n <= 8; n++) {
@@ -779,8 +833,6 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
   drawDualRadialLine(canvas, midPointX, midPointY, 0.75 * topAngle, stdW1, stdW1 + 5, IGREY);
   drawDualRadialLine(canvas, midPointX, midPointY, topAngle, stdW1, stdW1 + 5, IGREY);
 
-  float skyW = 3.5 * lyt::txtScale(width), skyH = 7 * lyt::txtScale(width);   // scale with panel
-  canvas->drawTriangle(midPointX, midPointY - stdW1, midPointX - skyW, midPointY - stdW1 - skyH, midPointX + skyW, midPointY - stdW1 - skyH, IWHITE);
   // atan2, not atan(gx/gy): defined at nose-vertical (gy ~ 0) and correct past 90 deg
   // of bank / inverted (the old form mirrored the pointer to the wrong side there).
   // Bit-identical for gy < 0, i.e. all normal attitudes.
@@ -912,13 +964,7 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
     int   gmBot = midPointY + stdW2;          // 0 g
     float fs    = gGmeterFs;
     int   span  = gmBot - gmTop;
-    canvas->drawFastVLine(gmX, gmTop, span, IWHITE);
-    // integer-g ticks, alternating lengths (longer on even g), extending inward
-    for (int gi = 0; gi <= (int)fs; gi++) {
-      int ty   = gmBot - (int)(span * gi / fs);
-      int tlen = (gi % 2 == 0) ? lyt::scaled(7, width) : lyt::scaled(4, width);
-      canvas->drawFastHLine(gmX, ty, tlen, IWHITE);
-    }
+    // (the bar + integer-g ticks live in the PFD template — drawHorizonTemplate)
     float g       = s->IMU ? s->g : 0.0f;
     float maxg    = s->max_g;
     bool  gOver   = g    > fs;
@@ -952,6 +998,10 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
   // so the PFD suppresses its own bottom arc and reclaims that space.
   if (showCompass) drawHeadingArc(canvas, s);
   PFD_PROF(6, _pt);
+}
+// 4-arg form (all non-template callers): identical output, template drawn inline.
+void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool showCompass) {
+  drawHorizonDisplay(canvas, inc_map, s, showCompass, false);
 }
 
 #if MAP_ENABLE

@@ -45,9 +45,16 @@ public:
   Ref8(uint16_t w, uint16_t h, bool alloc = true) : GFXcanvas8(w, h, alloc) { setRotationMatrix(); }
   float rotA, rotB, offX, offY;
   bool  identity;
+  // Integer 16.16 affine, kept in LOCKSTEP with PackCanvas (updated together when
+  // the rotation math changed from float-trunc to int-round in NanoGFX 1.3).
+  int32_t rotAF = 65536, rotBF = 0, rotCXF = 32768, rotCYF = 32768;
   void setRotationMatrix(float angle = 0, float x = 0, float y = 0) {
     rotA = cosf(angle); rotB = sinf(angle); offX = x; offY = y;
     identity = (angle == 0.0f && x == 0.0f && y == 0.0f);
+    rotAF  = (int32_t)lrintf(rotA * 65536.0f);
+    rotBF  = (int32_t)lrintf(rotB * 65536.0f);
+    rotCXF = (int32_t)lrintf((offX - rotA * offX + rotB * offY) * 65536.0f) + 32768;
+    rotCYF = (int32_t)lrintf((offY - rotA * offY - rotB * offX) * 65536.0f) + 32768;
   }
   void drawPixel(int16_t x, int16_t y, uint16_t color) {
     if (identity) {
@@ -60,9 +67,9 @@ public:
       buffer[(int32_t)y * WIDTH + x] = (uint8_t)color;
       return;
     }
-    float x_ = x - offX, y_ = y - offY;
-    GFXcanvas8::drawPixel((int16_t)(rotA * x_ - rotB * y_ + offX),
-                          (int16_t)(rotA * y_ + rotB * x_ + offY), color);
+    if ((uint16_t)(x + 8192) > 16383 || (uint16_t)(y + 8192) > 16383) return;
+    GFXcanvas8::drawPixel((int16_t)((rotAF * x - rotBF * y + rotCXF) >> 16),
+                          (int16_t)((rotAF * y + rotBF * x + rotCYF) >> 16), color);
   }
   void drawFastVLine(int16_t x, int16_t y, int16_t h, uint16_t color) {
     if (identity) {
@@ -403,6 +410,7 @@ struct Pair4 {                            // one packed4 real/nano canvas pair
     // the STOCK Adafruit chain (fastText off): it is the byte-level oracle the
     // dual-mode instance N — including its dual-parity text blitter — must match.
     R->fastText = false;
+    R->fastLine = false;                  // stock Bresenham chain = the drawLine oracle
     N = new MyCanvas8  ((uint16_t)w, (uint16_t)h, false); N->packed4 = true; N->useBuffer(nb);
     N->dualMode = true;
   }
@@ -542,8 +550,86 @@ static void testCanvasMechanics() {      // direct spec-conformance checks (§3)
             "8-bit blit mismatch at (%d,%d)", x, y);
     }
   }
+  // Hashed PackFlush must push the SAME row sets as the memcmp mode
+  {
+    const int FH = 40, FW = 64;
+    const size_t SL = PRLE_STRIDE(FW) + (PRLE_STRIDE(FW) & 1);
+    MyCanvas8 c(FW, FH, true); c.packed4 = true; c.dualMode = true;
+    static uint8_t comp[FH * 34]; static uint16_t lens[FH]; static uint32_t hash[FH];
+    static uint8_t glass[FH * 34]; static uint16_t gl1[FH];
+    static uint32_t gh[FH]; static uint16_t gl2[FH];
+    PackFlush fA; fA.begin(glass, gl1, FH, SL);
+    PackFlush fB; fB.beginHashed(gh, gl2, FH);
+    for (int f = 0; f < 60; f++) {
+      c.fillScreen((uint16_t)rndi(0, 14));
+      int n = rndi(0, 10);
+      for (int i = 0; i < n; i++) applyOp(c, makeOp(FW, FH));
+      c.encodeFrame(comp, lens, SL, 0, FH, hash);
+      std::vector<int> ra, rb;
+      fA.flush(comp, lens, 2, [&](int a, int b) { ra.push_back(a); ra.push_back(b); });
+      fB.flushHashed(lens, hash, 2, [&](int a, int b) { rb.push_back(a); rb.push_back(b); });
+      CHECK(ra == rb, "hashed flush bands != memcmp flush bands (frame %d)", f);
+    }
+  }
+  // prle_decode_p3 must match lut8-decode + manual RGB444 wire packing
+  {
+    uint32_t p3[256]; uint16_t pal444[16];
+    for (int i = 0; i < 16; i++) pal444[i] = (uint16_t)((i * 273) & 0x0FFF);   // arbitrary 12-bit
+    for (int b = 0; b < 256; b++) {
+      uint16_t a4 = pal444[b >> 4], b4 = pal444[b & 15];
+      p3[b] = (uint32_t)(a4 >> 4) | ((uint32_t)(((a4 & 0xF) << 4) | (b4 >> 8)) << 8) |
+              ((uint32_t)(b4 & 0xFF) << 16);
+    }
+    uint8_t lutId[16]; for (int i = 0; i < 16; i++) lutId[i] = (uint8_t)i;
+    for (int it = 0; it < 400; it++) {
+      int w = rndi(1, 96);
+      uint8_t idx[96], flat[48] = {0}, enc[64], px8[96], p3out[160];
+      for (int i = 0; i < w; i++) {
+        idx[i] = (uint8_t)rndi(0, 14);
+        flat[i >> 1] |= (uint8_t)((i & 1) ? idx[i] : (idx[i] << 4));
+      }
+      size_t el = prle_encode_flat(flat, w, enc);
+      CHECK(prle_decode_lut8(enc, el, w, px8, lutId), "p3 ref decode failed");
+      CHECK(prle_decode_p3(enc, el, w, p3out, p3), "p3 decode rejected valid stream");
+      int pairs = (w + 1) / 2;
+      for (int p = 0; p < pairs; p++) {
+        uint8_t a = px8[p * 2], b = (p * 2 + 1 < w) ? px8[p * 2 + 1] : 0;
+        uint32_t want = p3[(a << 4) | b];
+        uint32_t got = (uint32_t)p3out[p * 3] | ((uint32_t)p3out[p * 3 + 1] << 8) |
+                       ((uint32_t)p3out[p * 3 + 2] << 16);
+        CHECK(got == want, "p3 mismatch it=%d w=%d pair=%d", it, w, p);
+      }
+    }
+  }
+  // snapshot/restore roundtrip: restore must reproduce pixels AND line metadata
+  {
+    const int SW = 96, SH = 24;
+    MyCanvas8 c(SW, SH, true); c.packed4 = true; c.dualMode = true;
+    c.fillScreen(2);
+    for (int i = 0; i < 8; i++) applyOp(c, makeOp(SW, SH));
+    static uint8_t before[8192], snap[8192];
+    memcpy(before, c.getBuffer(), MyCanvas8::bufBytes(SW, SH, true));   // flattened reference
+    c.fillScreen(2);                                                    // rebuild the same state
+    srand(1);
+    // (re-draw different content, snapshot, trash, restore, compare)
+    for (int i = 0; i < 8; i++) applyOp(c, makeOp(SW, SH));
+    CHECK(c.snapshotBytes() <= sizeof snap, "snapshot size");
+    c.snapshot(snap);
+    uint8_t runsBefore = 0; for (int y = 0; y < SH; y++) runsBefore += c.lineIsRuns(y);
+    static uint8_t after1[8192];
+    memcpy(after1, c.getBuffer(), MyCanvas8::bufBytes(SW, SH, true));   // flatten #1 (mutates!)
+    c.fillScreen(7);
+    for (int i = 0; i < 6; i++) applyOp(c, makeOp(SW, SH));
+    c.restore(snap);
+    uint8_t runsAfter = 0; for (int y = 0; y < SH; y++) runsAfter += c.lineIsRuns(y);
+    CHECK(runsBefore == runsAfter, "restore: run metadata lost (%d != %d)", runsBefore, runsAfter);
+    CHECK(memcmp(c.getBuffer(), after1, MyCanvas8::bufBytes(SW, SH, true)) == 0,
+          "restore: pixels differ");
+    (void)before;
+  }
   printf("  canvas mechanics: fillScreen=1run, splice merge, RUN_CAP explode, bufBytes,\n"
-         "    vScroll record-move, 8-bit blit+getPixel OK\n");
+         "    vScroll record-move, 8-bit blit+getPixel, hashed-flush==memcmp, p3 decode,\n"
+         "    snapshot/restore OK\n");
 }
 
 int main() {

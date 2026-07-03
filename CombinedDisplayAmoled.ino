@@ -68,6 +68,7 @@ static GFXcanvas8 *gCmbIncMap = nullptr;   // pitch-ladder texture
 // decode target for the push (indices -> RGB332 via gIdx332 during decode).
 static uint8_t    *gComp[2]   = {nullptr, nullptr};
 static uint16_t   *gLineLen[2] = {nullptr, nullptr};
+static uint32_t   *gLineHash[2] = {nullptr, nullptr};   // per-line FNV (encodeFrame byproduct)
 static uint8_t    *gBounce     = nullptr;            // 2x AMO_PUSH_LPC lines, internal (ping-pong)
 // Palette index -> nearest RGB332, sized 16: nibble 0xF is PackRLE's escape and can never
 // decode as a literal, but the decoder takes a full lut[16] — pad the last entry.
@@ -149,9 +150,10 @@ static void amoPushBand(const uint8_t *comp, const uint16_t *lineLen, int y0, in
 // Push one frame, skipping rows whose ENCODED bytes match what's already on the glass
 // (PackFlush scans, coalesces dirty rows into bands with small clean gaps absorbed,
 // and full-frame-falls-back after boot or a palette edit).
-static void amoPushCompressed(const uint8_t *comp, const uint16_t *lineLen) {
+static void amoPushCompressed(const uint8_t *comp, const uint16_t *lineLen,
+                              const uint32_t *lineHash) {
   gPushDecUs = 0;
-  gPushLines = gFlush.flush(comp, lineLen, /*gap*/ 8, [&](int y0, int y1) {
+  gPushLines = gFlush.flushHashed(lineLen, lineHash, /*gap*/ 8, [&](int y0, int y1) {
     amoPushBand(comp, lineLen, y0, y1);
   });
 }
@@ -203,14 +205,17 @@ void combinedDisplayInit() {
   gComp[1] = (uint8_t *)heap_caps_malloc((size_t)RGB_HEIGHT * AMO_SLOT, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   gLineLen[0] = (uint16_t *)heap_caps_malloc(RGB_HEIGHT * sizeof(uint16_t), MALLOC_CAP_INTERNAL);
   gLineLen[1] = (uint16_t *)heap_caps_malloc(RGB_HEIGHT * sizeof(uint16_t), MALLOC_CAP_INTERNAL);
+  gLineHash[0] = (uint32_t *)heap_caps_malloc(RGB_HEIGHT * sizeof(uint32_t), MALLOC_CAP_INTERNAL);
+  gLineHash[1] = (uint32_t *)heap_caps_malloc(RGB_HEIGHT * sizeof(uint32_t), MALLOC_CAP_INTERNAL);
   // TWO bounce buffers (ping-pong): the push decodes chunk n+1 into one while the
   // QSPI DMA shifts chunk n out of the other (split polling — see amoPushBand).
   gBounce  = (uint8_t *)heap_caps_malloc((size_t)2 * AMO_PUSH_LPC * RGB_WIDTH,
                                          MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
-  // On-glass encoded copy for PackFlush's dirty-band push (each band sets its own window).
-  gFlush.begin((uint8_t *)heap_caps_malloc((size_t)RGB_HEIGHT * AMO_SLOT, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
-               (uint16_t *)heap_caps_malloc(RGB_HEIGHT * sizeof(uint16_t), MALLOC_CAP_INTERNAL),
-               RGB_HEIGHT, AMO_SLOT);
+  // HASHED PackFlush: the on-glass state is each row's (len, hash) pair — no glass
+  // byte copy, no PSRAM memcmp; frame diffing is integer compares (NanoGFX 1.3).
+  gFlush.beginHashed((uint32_t *)heap_caps_malloc(RGB_HEIGHT * sizeof(uint32_t), MALLOC_CAP_INTERNAL),
+                     (uint16_t *)heap_caps_malloc(RGB_HEIGHT * sizeof(uint16_t), MALLOC_CAP_INTERNAL),
+                     RGB_HEIGHT);
   USBSerial.printf("AMOLED: combined %dx%d RGB332+PackRLE (slot=%d), PFD=4bit/%s, iram free=%u\n",
                    RGB_WIDTH, RGB_HEIGHT, (int)AMO_SLOT,
                    esp_ptr_internal(pfdBuf) ? "SRAM" : "PSRAM",
@@ -228,6 +233,7 @@ void combinedDisplayInit() {
 static SemaphoreHandle_t gNdFresh = nullptr;       // staged ND ready for pickup
 static uint8_t    *gNdStage[2]    = {nullptr, nullptr};   // ND_CANVAS_H x AMO_SLOT (PSRAM)
 static uint16_t   *gNdStageLen[2] = {nullptr, nullptr};
+static uint32_t   *gNdStageHash[2] = {nullptr, nullptr};
 static volatile int gNdStageIdx   = 0;             // which stage holds the newest ND
 static volatile int gNdSkips      = 0;             // PROF: skip-poll count between prints
 static state gCmbSnap;                             // core 1's PFD snapshot
@@ -242,7 +248,7 @@ void ndDrawTask(void *params) {
     unsigned long t0 = micros();
     drawNavigationDisplay(gCmbNd, &gNdSnap);
     unsigned long t1 = micros();
-    gCmbNd->encodeFrame(gNdStage[sb], gNdStageLen[sb], AMO_SLOT, 0, ND_CANVAS_H);
+    gCmbNd->encodeFrame(gNdStage[sb], gNdStageLen[sb], AMO_SLOT, 0, ND_CANVAS_H, gNdStageHash[sb]);
     gNdDrawUs = micros() - t0;
     gNdBlitUs = t1 - t0;                // telemetry "nd_blit=": ND draw-ONLY (encode = nd_draw - nd_blit)
     gNdStageIdx = sb;
@@ -262,6 +268,7 @@ void combinedTask(void *params) {
     gNdStage[b]    = (uint8_t *)heap_caps_malloc((size_t)ND_CANVAS_H * AMO_SLOT,
                                                  MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     gNdStageLen[b] = (uint16_t *)heap_caps_malloc(ND_CANVAS_H * sizeof(uint16_t), MALLOC_CAP_INTERNAL);
+    gNdStageHash[b] = (uint32_t *)heap_caps_malloc(ND_CANVAS_H * sizeof(uint32_t), MALLOC_CAP_INTERNAL);
   }
   xTaskCreatePinnedToCore(ndDrawTask, "ndDraw", STACK_ND, NULL, PRIO_ND, NULL, CORE_SENSORS);
   int  cur = 0; bool pending = false;
@@ -275,7 +282,12 @@ void combinedTask(void *params) {
       memset(tmp, (uint8_t)((c << 4) | c), sizeof tmp);
       gLineLen[0][y] = (uint16_t)prle_encode_flat(tmp, RGB_WIDTH, gComp[0] + (size_t)y * AMO_SLOT);
     }
-    amoPushCompressed(gComp[0], gLineLen[0]);
+    for (int y = 0; y < RGB_HEIGHT; y++) {                 // hash the pattern rows too
+      uint32_t h = 2166136261u;
+      for (int i = 0; i < gLineLen[0][y]; i++) { h ^= gComp[0][(size_t)y * AMO_SLOT + i]; h *= 16777619u; }
+      gLineHash[0][y] = h;
+    }
+    amoPushCompressed(gComp[0], gLineLen[0], gLineHash[0]);
     vTaskDelay(200);
     continue;
 #endif
@@ -283,11 +295,29 @@ void combinedTask(void *params) {
     getState(&gCmbSnap);                                                 // (palette applies at push decode
     unsigned long t0 = micros();                                         //  here — no redraw needed)
 
-    if (pending) amoPushCompressed(gComp[1 - cur], gLineLen[1 - cur]);   // push prev (overlaps ND draw)
+    if (pending) amoPushCompressed(gComp[1 - cur], gLineLen[1 - cur], gLineHash[1 - cur]);   // push prev
     unsigned long tPush = micros();
 
-    drawHorizonDisplay(gCmbPfd, gCmbIncMap, &gCmbSnap, /*showCompass*/ false);
-    gCmbPfd->encodeFrame(gComp[cur], gLineLen[cur], AMO_SLOT, 0, ND_TOP);
+    // PFD template: restore the pre-rendered static chrome (row-aware memcpys)
+    // instead of redrawing it; rebuild when its one runtime input changes.
+    {
+      static uint8_t *tmpl = nullptr;
+      static float tmplGm = -1.0f;
+      if (!tmpl) tmpl = (uint8_t *)heap_caps_malloc(gCmbPfd->snapshotBytes(),
+                                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+      if (tmpl && tmplGm != gGmeterFs) {
+        drawHorizonTemplate(gCmbPfd);
+        gCmbPfd->snapshot(tmpl);
+        tmplGm = gGmeterFs;
+      }
+      if (tmpl) {
+        gCmbPfd->restore(tmpl);
+        drawHorizonDisplay(gCmbPfd, gCmbIncMap, &gCmbSnap, /*showCompass*/ false, /*skipStatic*/ true);
+      } else {
+        drawHorizonDisplay(gCmbPfd, gCmbIncMap, &gCmbSnap, /*showCompass*/ false);
+      }
+    }
+    gCmbPfd->encodeFrame(gComp[cur], gLineLen[cur], AMO_SLOT, 0, ND_TOP, gLineHash[cur]);
     unsigned long tDraw = micros();
 
     // ND region: adopt the newest staged map (encoded rows, small) if core 0
@@ -300,6 +330,7 @@ void combinedTask(void *params) {
       for (int y = 0; y < ND_CANVAS_H; y++)
         memcpy(dst + (size_t)y * AMO_SLOT, gNdStage[si] + (size_t)y * AMO_SLOT, gNdStageLen[si][y]);
       memcpy(gLineLen[cur] + ND_TOP, gNdStageLen[si], ND_CANVAS_H * sizeof(uint16_t));
+      memcpy(gLineHash[cur] + ND_TOP, gNdStageHash[si], ND_CANVAS_H * sizeof(uint32_t));
       ndStale[cur] = 0; ndStale[1 - cur] = 1;
     } else if (ndStale[cur]) {
       // copy the newest encoded ND rows across once; back-to-back reuse is free
@@ -308,6 +339,7 @@ void combinedTask(void *params) {
       for (int y = 0; y < ND_CANVAS_H; y++)
         memcpy(dst + (size_t)y * AMO_SLOT, src + (size_t)y * AMO_SLOT, gLineLen[1 - cur][ND_TOP + y]);
       memcpy(gLineLen[cur] + ND_TOP, gLineLen[1 - cur] + ND_TOP, ND_CANVAS_H * sizeof(uint16_t));
+      memcpy(gLineHash[cur] + ND_TOP, gLineHash[1 - cur] + ND_TOP, ND_CANVAS_H * sizeof(uint32_t));
       ndStale[cur] = 0;
     }
     pending = true;

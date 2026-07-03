@@ -290,9 +290,11 @@ static void rgbRebuildPalette() {
 static PackFlush  gFlush;
 static uint8_t   *gComp = nullptr;                 // RGB_HEIGHT x CMB_SLOT (persistent)
 static uint16_t  *gLens = nullptr;
+static uint32_t  *gHash = nullptr;                 // per-line FNV (encodeFrame byproduct)
 static SemaphoreHandle_t gNdFresh = nullptr;       // staged ND ready for pickup
 static uint8_t   *gNdStage[2]    = {nullptr, nullptr};
 static uint16_t  *gNdStageLen[2] = {nullptr, nullptr};
+static uint32_t  *gNdStageHash[2] = {nullptr, nullptr};
 static volatile int gNdStageIdx  = 0;
 static volatile int gNdSkips     = 0;
 static state gCmbSnap;                             // core 1's PFD snapshot
@@ -307,7 +309,7 @@ void ndDrawTask(void *params) {
     unsigned long t0 = micros();
     drawNavigationDisplay(gCmbNd, &gNdSnap);
     unsigned long t1 = micros();
-    gCmbNd->encodeFrame(gNdStage[sb], gNdStageLen[sb], CMB_SLOT, 0, ND_CANVAS_H);
+    gCmbNd->encodeFrame(gNdStage[sb], gNdStageLen[sb], CMB_SLOT, 0, ND_CANVAS_H, gNdStageHash[sb]);
     gNdDrawUs = micros() - t0;
     gNdBlitUs = t1 - t0;               // telemetry "nd_blit=": draw-only share
     gNdStageIdx = sb;
@@ -325,15 +327,18 @@ void combinedTask(void *params) {
   gNdFresh = xSemaphoreCreateBinary();
   gComp = (uint8_t *)heap_caps_malloc((size_t)RGB_HEIGHT * CMB_SLOT, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   gLens = (uint16_t *)heap_caps_malloc(RGB_HEIGHT * sizeof(uint16_t), MALLOC_CAP_INTERNAL);
+  gHash = (uint32_t *)heap_caps_malloc(RGB_HEIGHT * sizeof(uint32_t), MALLOC_CAP_INTERNAL);
   memset(gLens, 0, RGB_HEIGHT * sizeof(uint16_t));
+  memset(gHash, 0, RGB_HEIGHT * sizeof(uint32_t));
   for (int b = 0; b < 2; b++) {
     gNdStage[b]    = (uint8_t *)heap_caps_malloc((size_t)ND_CANVAS_H * CMB_SLOT,
                                                  MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     gNdStageLen[b] = (uint16_t *)heap_caps_malloc(ND_CANVAS_H * sizeof(uint16_t), MALLOC_CAP_INTERNAL);
+    gNdStageHash[b] = (uint32_t *)heap_caps_malloc(ND_CANVAS_H * sizeof(uint32_t), MALLOC_CAP_INTERNAL);
   }
-  gFlush.begin((uint8_t *)heap_caps_malloc((size_t)RGB_HEIGHT * CMB_SLOT, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
-               (uint16_t *)heap_caps_malloc(RGB_HEIGHT * sizeof(uint16_t), MALLOC_CAP_INTERNAL),
-               RGB_HEIGHT, CMB_SLOT);
+  gFlush.beginHashed((uint32_t *)heap_caps_malloc(RGB_HEIGHT * sizeof(uint32_t), MALLOC_CAP_INTERNAL),
+                     (uint16_t *)heap_caps_malloc(RGB_HEIGHT * sizeof(uint16_t), MALLOC_CAP_INTERNAL),
+                     RGB_HEIGHT);
   rgbRebuildPalette();
   xTaskCreatePinnedToCore(ndDrawTask, "ndDraw", STACK_ND, NULL, PRIO_ND, NULL, CORE_SENSORS);
   unsigned long prevTime = millis();
@@ -359,7 +364,7 @@ void combinedTask(void *params) {
     unsigned long t0 = micros();
 
     drawHorizonDisplay(gCmbPfd, gCmbIncMap, &gCmbSnap, /*showCompass*/ false);
-    gCmbPfd->encodeFrame(gComp, gLens, CMB_SLOT, 0, ND_TOP);
+    gCmbPfd->encodeFrame(gComp, gLens, CMB_SLOT, 0, ND_TOP, gHash);
     unsigned long tPfd = micros();
 
     // ND region: adopt the newest staged map (encoded rows, small). The comp buffer
@@ -371,12 +376,13 @@ void combinedTask(void *params) {
       for (int y = 0; y < ND_CANVAS_H; y++)
         memcpy(dst + (size_t)y * CMB_SLOT, gNdStage[si] + (size_t)y * CMB_SLOT, gNdStageLen[si][y]);
       memcpy(gLens + ND_TOP, gNdStageLen[si], ND_CANVAS_H * sizeof(uint16_t));
+      memcpy(gHash + ND_TOP, gNdStageHash[si], ND_CANVAS_H * sizeof(uint32_t));
     }
 
     // Dirty rows -> decode straight into the scanned framebuffer (no window, no
     // bounce — the "panel push" here IS the composite).
     uint16_t *fb = gRgb->getFramebuffer();
-    gFlush.flush(gComp, gLens, /*gap*/ 0, [&](int y0, int y1) {
+    gFlush.flushHashed(gLens, gHash, /*gap*/ 0, [&](int y0, int y1) {
       for (int y = y0; y <= y1; y++)
         prle_decode_lut32(gComp + (size_t)y * CMB_SLOT, gLens[y], RGB_WIDTH,
                           (uint32_t *)(fb + (size_t)y * RGB_WIDTH), gPair565c);

@@ -200,37 +200,52 @@ static ST7789 gNdTft;                        // SPI3_HOST (LCD2_* pins)
 // Palette index -> two wire-order RGB565 pixels per packed byte (see
 // prle_decode_lut32): word = swap16(pal[hi]) | swap16(pal[lo]) << 16, so the
 // decoded stream is byte-ready for the panel. Rebuilt on portal palette edits.
-static uint32_t gPair565[256];
+static uint32_t gPair565[256];   // PFD: RGB565 wire pairs
+static uint32_t gP3Nd[256];      // ND: RGB444 wire triplets (COLMOD 0x53 — 25% less
+                                 // wire on the 40 MHz panel; 4 bits/channel is
+                                 // lossless for a 15-color palette)
 static void tftRebuildPalette() {
-  uint16_t sw[16];
-  for (int i = 0; i < NUM_COLORS; i++) {
-    uint16_t c = color_index[i];
+  uint16_t sw[16], p444[16];
+  for (int i = 0; i < 16; i++) {
+    uint16_t c = (i < NUM_COLORS) ? color_index[i] : 0;    // incl. the 0xF escape slot
     sw[i] = (uint16_t)((c >> 8) | (c << 8));               // wire order (big-endian)
+    p444[i] = (uint16_t)((((c >> 12) & 0xF) << 8) |        // RGB565 -> R4G4B4
+                         (((c >> 7) & 0xF) << 4) | ((c >> 1) & 0xF));
   }
-  for (int i = NUM_COLORS; i < 16; i++) sw[i] = 0;         // incl. the 0xF escape slot
-  for (int b = 0; b < 256; b++)
+  for (int b = 0; b < 256; b++) {
     gPair565[b] = (uint32_t)sw[b >> 4] | ((uint32_t)sw[b & 0x0F] << 16);
+    uint16_t a4 = p444[b >> 4], b4 = p444[b & 0x0F];       // px0[11:4], px0[3:0]|px1[11:8], px1[7:0]
+    gP3Nd[b] = (uint32_t)(a4 >> 4) | ((uint32_t)(((a4 & 0xF) << 4) | (b4 >> 8)) << 8) |
+               ((uint32_t)(b4 & 0xFF) << 16);
+  }
 }
 
 // Decode + push rows [y0, y1] of an encoded frame to a panel: per chunk, decode
 // PackRLE rows into one bounce half while the previous chunk rides the SPI DMA
 // (split polling — see NanoGFX ST7789/RM690B0).
-#define TFT_PUSH_LPC 12                      // lines per chunk (bounce = 2*LPC*W*2 B)
+#define TFT_PUSH_LPC 12                      // lines per chunk (bounce = 2*LPC*rowBytes + 4)
+// rowBytes: W*2 for RGB565, (W/2)*3 for RGB444 (rgb444=true decodes via prle_decode_p3;
+// bounce halves need +4 pad bytes for its overlapping stores).
 static void tftPushBand(ST7789 &tft, const uint8_t *comp, const uint16_t *lineLen,
-                        size_t slot, int W, uint8_t *bounce, int y0, int y1) {
+                        size_t slot, int W, uint8_t *bounce, int y0, int y1, bool rgb444) {
+  const size_t rowB = rgb444 ? (size_t)(W / 2) * 3 : (size_t)W * 2;
+  const size_t halfB = (size_t)TFT_PUSH_LPC * rowB + 4;
   tft.setAddrWindow(0, (uint16_t)y0, (uint16_t)(W - 1), (uint16_t)y1);
   tft.ramBegin();
   bool inflight = false;
   int  bb = 0;
   for (int yb = y0; yb <= y1; yb += TFT_PUSH_LPC) {
     int lines = y1 + 1 - yb; if (lines > TFT_PUSH_LPC) lines = TFT_PUSH_LPC;
-    uint8_t *dst = bounce + (size_t)bb * TFT_PUSH_LPC * W * 2;
-    for (int j = 0; j < lines; j++)
-      if (!prle_decode_lut32(comp + (size_t)(yb + j) * slot, lineLen[yb + j],
-                             W, (uint32_t *)(dst + (size_t)j * W * 2), gPair565))
-        memset(dst + (size_t)j * W * 2, 0, (size_t)W * 2);
+    uint8_t *dst = bounce + (size_t)bb * halfB;
+    for (int j = 0; j < lines; j++) {
+      const uint8_t *ln = comp + (size_t)(yb + j) * slot;
+      bool ok = rgb444
+        ? prle_decode_p3(ln, lineLen[yb + j], W, dst + (size_t)j * rowB, gP3Nd)
+        : prle_decode_lut32(ln, lineLen[yb + j], W, (uint32_t *)(dst + (size_t)j * rowB), gPair565);
+      if (!ok) memset(dst + (size_t)j * rowB, 0, rowB);
+    }
     if (inflight) tft.ramWriteEnd();         // prev chunk finished under our decode
-    tft.ramWriteStart(dst, (uint32_t)lines * W * 2);
+    tft.ramWriteStart(dst, (uint32_t)lines * rowB);
     inflight = true;
     bb ^= 1;
   }
@@ -304,11 +319,12 @@ void pfdTask(void *params) {
   static uint8_t  *comp   = (uint8_t *)heap_caps_malloc((size_t)SCREEN1_HEIGHT * canvas.lineSlotBytes(),
                                                         MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   static uint16_t *lens   = (uint16_t *)heap_caps_malloc(SCREEN1_HEIGHT * sizeof(uint16_t), MALLOC_CAP_INTERNAL);
-  static uint8_t  *bounce = (uint8_t *)heap_caps_malloc((size_t)2 * TFT_PUSH_LPC * SCREEN1_WIDTH * 2,
+  static uint32_t *hash   = (uint32_t *)heap_caps_malloc(SCREEN1_HEIGHT * sizeof(uint32_t), MALLOC_CAP_INTERNAL);
+  static uint8_t  *bounce = (uint8_t *)heap_caps_malloc((size_t)2 * (TFT_PUSH_LPC * SCREEN1_WIDTH * 2 + 4),
                                                         MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
-  gPfdFlush.begin((uint8_t *)heap_caps_malloc((size_t)SCREEN1_HEIGHT * SLOT, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
-                  (uint16_t *)heap_caps_malloc(SCREEN1_HEIGHT * sizeof(uint16_t), MALLOC_CAP_INTERNAL),
-                  SCREEN1_HEIGHT, SLOT);
+  gPfdFlush.beginHashed((uint32_t *)heap_caps_malloc(SCREEN1_HEIGHT * sizeof(uint32_t), MALLOC_CAP_INTERNAL),
+                        (uint16_t *)heap_caps_malloc(SCREEN1_HEIGHT * sizeof(uint16_t), MALLOC_CAP_INTERNAL),
+                        SCREEN1_HEIGHT);
 
   tftRebuildPalette();
   gPfdTft.begin(SPI2_HOST, ST7789::Pins{ LCD_DC, LCD_CS, LCD_SCK, LCD_MOSI, LCD_RST, LCD_BL },
@@ -328,10 +344,10 @@ void pfdTask(void *params) {
     getState(&snap);
     unsigned long _t0 = micros();
     drawHorizonDisplay(&canvas, &inc_map, &snap, true);
-    canvas.encodeFrame(comp, lens, SLOT, 0, SCREEN1_HEIGHT);
+    canvas.encodeFrame(comp, lens, SLOT, 0, SCREEN1_HEIGHT, hash);
     gPfdDrawUs = micros() - _t0;
-    gPfdFlush.flush(comp, lens, /*gap*/ 8, [&](int y0, int y1) {
-      tftPushBand(gPfdTft, comp, lens, SLOT, SCREEN1_WIDTH, bounce, y0, y1);
+    gPfdFlush.flushHashed(lens, hash, /*gap*/ 8, [&](int y0, int y1) {
+      tftPushBand(gPfdTft, comp, lens, SLOT, SCREEN1_WIDTH, bounce, y0, y1, /*rgb444*/ false);
     });
     gPfdBlitUs = micros() - _t0 - gPfdDrawUs;   // telemetry "blit=": the flush
 
@@ -365,14 +381,18 @@ void ndTask(void *params) {
   static uint8_t  *comp = (uint8_t *)heap_caps_malloc((size_t)SCREEN2_HEIGHT * SLOT,
                                                       MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   static uint16_t *lens = (uint16_t *)heap_caps_malloc(SCREEN2_HEIGHT * sizeof(uint16_t), MALLOC_CAP_INTERNAL);
+  static uint32_t *hash = (uint32_t *)heap_caps_malloc(SCREEN2_HEIGHT * sizeof(uint32_t), MALLOC_CAP_INTERNAL);
 #if ND_HAS_PANEL
-  static uint8_t  *bounce = (uint8_t *)heap_caps_malloc((size_t)2 * TFT_PUSH_LPC * SCREEN2_WIDTH * 2,
+  // The ND runs RGB444 (COLMOD 0x53): 3 wire bytes per 2 px = 25% less time on the
+  // 40 MHz jumper-limited panel, lossless for the 15-color palette.
+  static uint8_t  *bounce = (uint8_t *)heap_caps_malloc((size_t)2 * (TFT_PUSH_LPC * (SCREEN2_WIDTH / 2) * 3 + 4),
                                                         MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
-  gNdFlush.begin((uint8_t *)heap_caps_malloc((size_t)SCREEN2_HEIGHT * SLOT, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
-                 (uint16_t *)heap_caps_malloc(SCREEN2_HEIGHT * sizeof(uint16_t), MALLOC_CAP_INTERNAL),
-                 SCREEN2_HEIGHT, SLOT);
+  gNdFlush.beginHashed((uint32_t *)heap_caps_malloc(SCREEN2_HEIGHT * sizeof(uint32_t), MALLOC_CAP_INTERNAL),
+                       (uint16_t *)heap_caps_malloc(SCREEN2_HEIGHT * sizeof(uint16_t), MALLOC_CAP_INTERNAL),
+                       SCREEN2_HEIGHT);
   gNdTft.begin(SPI3_HOST, ST7789::Pins{ LCD2_DC, LCD2_CS, LCD2_SCK, LCD2_MOSI, LCD2_RST, LCD2_BL },
-               LCD2_SPI_SPEED, (uint32_t)TFT_PUSH_LPC * SCREEN2_WIDTH * 2 * 16 + 8);
+               LCD2_SPI_SPEED, (uint32_t)TFT_PUSH_LPC * SCREEN2_WIDTH * 2 * 16 + 8,
+               /*ips*/ true, /*colmod RGB444*/ 0x53);
   gNdTft.setRotation(ND_TFT_ROTATION, ND_TFT_OFFX, ND_TFT_OFFY);
 #endif
 
@@ -388,12 +408,12 @@ void ndTask(void *params) {
     if (!changed) { vTaskDelay(2); continue; }
     unsigned long t0 = micros();
     drawNavigationDisplay(&nd, &snap);
-    nd.encodeFrame(comp, lens, SLOT, 0, SCREEN2_HEIGHT);
+    nd.encodeFrame(comp, lens, SLOT, 0, SCREEN2_HEIGHT, hash);
     gNdDrawUs = micros() - t0;
 #if ND_HAS_PANEL
     unsigned long t1 = micros();
-    gNdFlush.flush(comp, lens, /*gap*/ 8, [&](int y0, int y1) {
-      tftPushBand(gNdTft, comp, lens, SLOT, SCREEN2_WIDTH, bounce, y0, y1);
+    gNdFlush.flushHashed(lens, hash, /*gap*/ 8, [&](int y0, int y1) {
+      tftPushBand(gNdTft, comp, lens, SLOT, SCREEN2_WIDTH, bounce, y0, y1, /*rgb444*/ true);
     });
     gNdBlitUs = micros() - t1;
 #endif

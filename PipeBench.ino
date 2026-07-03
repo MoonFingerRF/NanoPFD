@@ -125,19 +125,36 @@ static void benchRebuildPalettes() {
 static ST7789 gBenchPfdTft, gBenchNdTft;
 static volatile int gBenchPfdRows = 0, gBenchNdRows = 0;   // rows pushed (prof)
 
+static uint32_t gBenchP3[256];                       // ND RGB444 wire LUT (mirrors BOARD_A)
+static void benchBuildP3() {
+  uint16_t p444[16];
+  for (int i = 0; i < 16; i++) {
+    uint16_t c = (i < NUM_COLORS) ? color_index[i] : 0;
+    p444[i] = (uint16_t)((((c >> 12) & 0xF) << 8) | (((c >> 7) & 0xF) << 4) | ((c >> 1) & 0xF));
+  }
+  for (int b = 0; b < 256; b++) {
+    uint16_t a4 = p444[b >> 4], b4 = p444[b & 0x0F];
+    gBenchP3[b] = (uint32_t)(a4 >> 4) | ((uint32_t)(((a4 & 0xF) << 4) | (b4 >> 8)) << 8) |
+                  ((uint32_t)(b4 & 0xFF) << 16);
+  }
+}
 static void benchPushBand(ST7789 &tft, const uint8_t *comp, const uint16_t *lens,
-                          size_t slot, int W, uint8_t *bounce, int y0, int y1) {
+                          size_t slot, int W, uint8_t *bounce, int y0, int y1, bool rgb444) {
+  const size_t rowB = rgb444 ? (size_t)(W / 2) * 3 : (size_t)W * 2;
+  const size_t halfB = (size_t)BA_LPC * rowB + 4;
   tft.setAddrWindow(0, (uint16_t)y0, (uint16_t)(W - 1), (uint16_t)y1);
   tft.ramBegin();
   bool inflight = false; int bb = 0;
   for (int yb = y0; yb <= y1; yb += BA_LPC) {
     int n = y1 + 1 - yb; if (n > BA_LPC) n = BA_LPC;
-    uint8_t *dst = bounce + (size_t)bb * BA_LPC * W * 2;
-    for (int j = 0; j < n; j++)
-      prle_decode_lut32(comp + (size_t)(yb + j) * slot, lens[yb + j], W,
-                        (uint32_t *)(dst + (size_t)j * W * 2), gBenchPairWire);
+    uint8_t *dst = bounce + (size_t)bb * halfB;
+    for (int j = 0; j < n; j++) {
+      const uint8_t *ln = comp + (size_t)(yb + j) * slot;
+      if (rgb444) prle_decode_p3(ln, lens[yb + j], W, dst + (size_t)j * rowB, gBenchP3);
+      else prle_decode_lut32(ln, lens[yb + j], W, (uint32_t *)(dst + (size_t)j * rowB), gBenchPairWire);
+    }
     if (inflight) tft.ramWriteEnd();
-    tft.ramWriteStart(dst, (uint32_t)n * W * 2);
+    tft.ramWriteStart(dst, (uint32_t)n * rowB);
     inflight = true; bb ^= 1;
   }
   if (inflight) tft.ramWriteEnd();
@@ -163,10 +180,11 @@ static void benchPfdTask(void *) {
   // the results) — the real BOARD_A keeps comp internal.
   uint8_t  *comp = (uint8_t *)heap_caps_malloc((size_t)BA_PFD_H * SLOT, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   uint16_t *lens = (uint16_t *)heap_caps_malloc(BA_PFD_H * sizeof(uint16_t), MALLOC_CAP_INTERNAL);
-  uint8_t  *bnc  = (uint8_t *)heap_caps_malloc((size_t)2 * BA_LPC * BA_PFD_W * 2, MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+  uint32_t *hsh  = (uint32_t *)heap_caps_malloc(BA_PFD_H * sizeof(uint32_t), MALLOC_CAP_INTERNAL);
+  uint8_t  *bnc  = (uint8_t *)heap_caps_malloc((size_t)2 * (BA_LPC * BA_PFD_W * 2 + 4), MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
   static PackFlush fl;
-  fl.begin((uint8_t *)heap_caps_malloc((size_t)BA_PFD_H * SLOT, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
-           (uint16_t *)heap_caps_malloc(BA_PFD_H * sizeof(uint16_t), MALLOC_CAP_INTERNAL), BA_PFD_H, SLOT);
+  fl.beginHashed((uint32_t *)heap_caps_malloc(BA_PFD_H * sizeof(uint32_t), MALLOC_CAP_INTERNAL),
+                 (uint16_t *)heap_caps_malloc(BA_PFD_H * sizeof(uint16_t), MALLOC_CAP_INTERNAL), BA_PFD_H);
   // PHANTOM pins (free on the T4-S3): DC=1 CS=2 SCK=3 MOSI=21; 80 MHz like BOARD_A's PFD.
   gBenchPfdTft.begin(SPI2_HOST, ST7789::Pins{ 1, 2, 3, 21, -1, -1 }, 80000000,
                      (uint32_t)BA_LPC * BA_PFD_W * 2 * 16 + 8);
@@ -176,10 +194,10 @@ static void benchPfdTask(void *) {
     getState(&snap);
     unsigned long t0 = micros();
     drawHorizonDisplay(&cv, &inc, &snap, true);
-    cv.encodeFrame(comp, lens, SLOT, 0, BA_PFD_H);
+    cv.encodeFrame(comp, lens, SLOT, 0, BA_PFD_H, hsh);
     gPfdDrawUs = micros() - t0;
-    gBenchPfdRows += fl.flush(comp, lens, 8, [&](int y0, int y1) {
-      benchPushBand(gBenchPfdTft, comp, lens, SLOT, BA_PFD_W, bnc, y0, y1);
+    gBenchPfdRows += fl.flushHashed(lens, hsh, 8, [&](int y0, int y1) {
+      benchPushBand(gBenchPfdTft, comp, lens, SLOT, BA_PFD_W, bnc, y0, y1, false);
     });
     gPfdBlitUs = micros() - t0 - gPfdDrawUs;
     unsigned long now = millis(), dt = now - prev; prev = now;
@@ -197,13 +215,15 @@ static void benchNdTask(void *) {
   const size_t SLOT = cv.lineSlotBytes();
   uint8_t  *comp = (uint8_t *)heap_caps_malloc((size_t)BA_ND_H * SLOT, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   uint16_t *lens = (uint16_t *)heap_caps_malloc(BA_ND_H * sizeof(uint16_t), MALLOC_CAP_INTERNAL);
-  uint8_t  *bnc  = (uint8_t *)heap_caps_malloc((size_t)2 * BA_LPC * BA_ND_W * 2, MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+  uint32_t *hsh  = (uint32_t *)heap_caps_malloc(BA_ND_H * sizeof(uint32_t), MALLOC_CAP_INTERNAL);
+  uint8_t  *bnc  = (uint8_t *)heap_caps_malloc((size_t)2 * (BA_LPC * (BA_ND_W / 2) * 3 + 4), MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
   static PackFlush fl;
-  fl.begin((uint8_t *)heap_caps_malloc((size_t)BA_ND_H * SLOT, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
-           (uint16_t *)heap_caps_malloc(BA_ND_H * sizeof(uint16_t), MALLOC_CAP_INTERNAL), BA_ND_H, SLOT);
-  // PHANTOM pins (JTAG, unused): DC=39 CS=40 SCK=41 MOSI=42; 40 MHz like BOARD_A's ND.
+  fl.beginHashed((uint32_t *)heap_caps_malloc(BA_ND_H * sizeof(uint32_t), MALLOC_CAP_INTERNAL),
+                 (uint16_t *)heap_caps_malloc(BA_ND_H * sizeof(uint16_t), MALLOC_CAP_INTERNAL), BA_ND_H);
+  benchBuildP3();
+  // PHANTOM pins (JTAG, unused): DC=39 CS=40 SCK=41 MOSI=42; 40 MHz + RGB444 like BOARD_A's ND.
   gBenchNdTft.begin(SPI3_HOST, ST7789::Pins{ 39, 40, 41, 42, -1, -1 }, 40000000,
-                    (uint32_t)BA_LPC * BA_ND_W * 2 * 16 + 8);
+                    (uint32_t)BA_LPC * BA_ND_W * 2 * 16 + 8, true, 0x53);
   gBenchNdTft.setRotation(2, 0, 20);
   unsigned long prev = millis();
   for (;;) {
@@ -211,11 +231,11 @@ static void benchNdTask(void *) {
     if (!ndFrameChanged(&snap)) { vTaskDelay(2); continue; }
     unsigned long t0 = micros();
     drawNavigationDisplay(&cv, &snap);
-    cv.encodeFrame(comp, lens, SLOT, 0, BA_ND_H);
+    cv.encodeFrame(comp, lens, SLOT, 0, BA_ND_H, hsh);
     gNdDrawUs = micros() - t0;
     unsigned long t1 = micros();
-    gBenchNdRows += fl.flush(comp, lens, 8, [&](int y0, int y1) {
-      benchPushBand(gBenchNdTft, comp, lens, SLOT, BA_ND_W, bnc, y0, y1);
+    gBenchNdRows += fl.flushHashed(lens, hsh, 8, [&](int y0, int y1) {
+      benchPushBand(gBenchNdTft, comp, lens, SLOT, BA_ND_W, bnc, y0, y1, true);
     });
     gNdBlitUs = micros() - t1;
     unsigned long now = millis(), dt = now - prev; prev = now;
@@ -241,7 +261,7 @@ static const size_t BC_SLOT = PRLE_STRIDE(BC_W) + (PRLE_STRIDE(BC_W) & 1);
 
 static SemaphoreHandle_t gBcFresh = nullptr;
 static MyCanvas8 *gBcNdCv = nullptr;
-static uint8_t   *gBcStage[2];  static uint16_t *gBcStageLen[2];
+static uint8_t   *gBcStage[2];  static uint16_t *gBcStageLen[2]; static uint32_t *gBcStageHash[2];
 static volatile int gBcStageIdx = 0;
 static volatile int gBcRows = 0;
 static state gBcNdSnap;
@@ -255,7 +275,7 @@ static void benchCNdTask(void *) {
     unsigned long t0 = micros();
     drawNavigationDisplay(gBcNdCv, &gBcNdSnap);
     unsigned long t1 = micros();
-    gBcNdCv->encodeFrame(gBcStage[sb], gBcStageLen[sb], BC_SLOT, 0, BC_ND_H);
+    gBcNdCv->encodeFrame(gBcStage[sb], gBcStageLen[sb], BC_SLOT, 0, BC_ND_H, gBcStageHash[sb]);
     gNdDrawUs = micros() - t0; gNdBlitUs = t1 - t0;
     gBcStageIdx = sb;
     xSemaphoreGive(gBcFresh);
@@ -286,14 +306,17 @@ static void benchCTask(void *) {
   uint16_t *fb   = (uint16_t *)heap_caps_malloc((size_t)BC_W * BC_H * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   uint8_t  *comp = (uint8_t *)heap_caps_malloc((size_t)BC_H * BC_SLOT, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   uint16_t *lens = (uint16_t *)heap_caps_malloc(BC_H * sizeof(uint16_t), MALLOC_CAP_INTERNAL);
+  uint32_t *hsh  = (uint32_t *)heap_caps_malloc(BC_H * sizeof(uint32_t), MALLOC_CAP_INTERNAL);
   memset(lens, 0, BC_H * sizeof(uint16_t));
+  memset(hsh, 0, BC_H * sizeof(uint32_t));
   static PackFlush fl;
-  fl.begin((uint8_t *)heap_caps_malloc((size_t)BC_H * BC_SLOT, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
-           (uint16_t *)heap_caps_malloc(BC_H * sizeof(uint16_t), MALLOC_CAP_INTERNAL), BC_H, BC_SLOT);
+  fl.beginHashed((uint32_t *)heap_caps_malloc(BC_H * sizeof(uint32_t), MALLOC_CAP_INTERNAL),
+                 (uint16_t *)heap_caps_malloc(BC_H * sizeof(uint16_t), MALLOC_CAP_INTERNAL), BC_H);
   gBcFresh = xSemaphoreCreateBinary();
   for (int b = 0; b < 2; b++) {
     gBcStage[b]    = (uint8_t *)heap_caps_malloc((size_t)BC_ND_H * BC_SLOT, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     gBcStageLen[b] = (uint16_t *)heap_caps_malloc(BC_ND_H * sizeof(uint16_t), MALLOC_CAP_INTERNAL);
+    gBcStageHash[b] = (uint32_t *)heap_caps_malloc(BC_ND_H * sizeof(uint32_t), MALLOC_CAP_INTERNAL);
   }
   xTaskCreatePinnedToCore(benchCNdTask, "bcNd", STACK_ND, NULL, PRIO_ND, NULL, CORE_SENSORS);
   unsigned long prev = millis();
@@ -301,7 +324,7 @@ static void benchCTask(void *) {
     getState(&snap);
     unsigned long t0 = micros();
     drawHorizonDisplay(&pfd, &inc, &snap, false);
-    pfd.encodeFrame(comp, lens, BC_SLOT, 0, BC_ND_TOP);
+    pfd.encodeFrame(comp, lens, BC_SLOT, 0, BC_ND_TOP, hsh);
     unsigned long tPfd = micros();
     if (xSemaphoreTake(gBcFresh, 0) == pdTRUE) {
       int si = gBcStageIdx;
@@ -309,8 +332,9 @@ static void benchCTask(void *) {
       for (int y = 0; y < BC_ND_H; y++)
         memcpy(dst + (size_t)y * BC_SLOT, gBcStage[si] + (size_t)y * BC_SLOT, gBcStageLen[si][y]);
       memcpy(lens + BC_ND_TOP, gBcStageLen[si], BC_ND_H * sizeof(uint16_t));
+      memcpy(hsh + BC_ND_TOP, gBcStageHash[si], BC_ND_H * sizeof(uint32_t));
     }
-    gBcRows += fl.flush(comp, lens, 0, [&](int y0, int y1) {
+    gBcRows += fl.flushHashed(lens, hsh, 0, [&](int y0, int y1) {
       for (int y = y0; y <= y1; y++)
         prle_decode_lut32(comp + (size_t)y * BC_SLOT, lens[y], BC_W,
                           (uint32_t *)(fb + (size_t)y * BC_W), gBenchPairNat);
