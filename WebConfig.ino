@@ -396,27 +396,41 @@ static void cfgHandlePlanPost() {
   cfgServer.send(200, "text/plain", String(n) + " waypoints");
 }
 
-// GET /basemap -> {p:[[la,lo,...],...], a:[{lat,lon,n}]}: a coarse LOD basemap for the editor
-// (L1 polylines for coast/borders orientation + L2 major airports as named reference points).
+// GET /basemap?lod=N&la0=&la1=&lo0=&lo1= -> {p:[[la,lo,...],...], a:[{lat,lon,n}]}:
+// the polylines + airports of LOD N (0 = national coast/borders .. 6 = finest) whose
+// bounding box intersects the requested lat/lon window. The editor streams higher LODs
+// as it zooms in and only ever asks for the tile currently in view, so a national
+// overview stays tiny and fine detail is fetched a tile at a time (never the whole
+// 8600-polyline finest layer at once). Defaults (no params) = the old coarse basemap.
 static void cfgHandleBasemap() {
+  int lod = cfgServer.hasArg("lod") ? cfgServer.arg("lod").toInt() : 1;
+  if (lod < 0) lod = 0; if (lod >= MAP_NLOD) lod = MAP_NLOD - 1;
+  // requested window; default to "everything" so a param-less call = the old behavior
+  float qla0 = cfgServer.hasArg("la0") ? cfgServer.arg("la0").toFloat() : -90.0f;
+  float qla1 = cfgServer.hasArg("la1") ? cfgServer.arg("la1").toFloat() :  90.0f;
+  float qlo0 = cfgServer.hasArg("lo0") ? cfgServer.arg("lo0").toFloat() : -180.0f;
+  float qlo1 = cfgServer.hasArg("lo1") ? cfgServer.arg("lo1").toFloat() :  180.0f;
+
   cfgServer.setContentLength(CONTENT_LENGTH_UNKNOWN);
   cfgServer.send(200, "application/json", "");
   String chunk; chunk.reserve(1900);
-  chunk = "{\"p\":[";
-  const ChartPoly *POLYS = LOD_POLYS[1]; int np = LOD_NPOLYS[1];
+  chunk = "{\"lod\":" + String(lod) + ",\"p\":[";
+  const ChartPoly *POLYS = LOD_POLYS[lod]; int np = LOD_NPOLYS[lod]; bool pf = true;
   for (int i = 0; i < np; i++) {
     const ChartPoly &P = POLYS[i];
-    if (i) chunk += ",";
+    if (P.la1 < qla0 || P.la0 > qla1 || P.lo1 < qlo0 || P.lo0 > qlo1) continue;   // bbox cull
+    if (!pf) chunk += ","; pf = false;
     chunk += "[";
     for (int k = 0; k < P.n; k++) { if (k) chunk += ","; chunk += String(P.pts[2 * k], 4); chunk += ","; chunk += String(P.pts[2 * k + 1], 4); }
     chunk += "]";
     if (chunk.length() > 1500) { cfgServer.sendContent(chunk); chunk = ""; }
   }
   chunk += "],\"a\":[";
-  const ChartPt *PTS = LOD_PTS[2]; int na = LOD_NPTS[2]; bool first = true;
+  const ChartPt *PTS = LOD_PTS[lod]; int na = LOD_NPTS[lod]; bool first = true;
   for (int i = 0; i < na; i++) {
     const ChartPt &pt = PTS[i];
     if (pt.type == PT_CITY) continue;
+    if (pt.lat < qla0 || pt.lat > qla1 || pt.lon < qlo0 || pt.lon > qlo1) continue;   // bbox cull
     if (!first) chunk += ","; first = false;
     chunk += "{\"lat\":" + String(pt.lat, 4) + ",\"lon\":" + String(pt.lon, 4) + ",\"n\":\"";
     jsonEsc(chunk, pt.id); chunk += "\"}";
