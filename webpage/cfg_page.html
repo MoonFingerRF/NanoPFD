@@ -326,6 +326,10 @@ function dsh(x,on){x.setLineDash(on?[3,3]:[])}
 // ChartPolyType: 0 border,1 state,2 interstate,3 highway,4 river,5 lake,6 restricted (matches drawChart)
 function polyCol(t){return t===2?C_ROAD:t===4?C_RIVER:t===6?C_RESTR:t===1?C_STATE:C_BORDER}
 function polyDash(t){return t===1||t===6}
+// Clamp projected coords: at deep zoom a far shore/border projects millions of px out, and an
+// unclamped canvas fill or stroke of that hangs the tab. +-30000 stays well outside any view.
+function clmp(v){return v<-30000?-30000:v>30000?30000:v}
+function pxC(la,lo,rc){var q=pxOf(la,lo,rc);q.x=clmp(q.x);q.y=clmp(q.y);return q}
 function lodForScale(){var s=MC.scl;return s<27?0:s<67?1:s<156?2:s<400?3:s<1800?4:s<4200?5:6}
 function viewBox(rc,f){var a=llOf(0,0,rc),b=llOf(rc.width,rc.height,rc);   // a=top-left, b=bottom-right
 var dla=(a.lat-b.lat)*f,dlo=(b.lon-a.lon)*f;
@@ -358,13 +362,17 @@ wpList();if(!COARSE)fetch('/basemap?lod=1').then(function(r){return r.ok?r.json(
 // order and colors: water fill, polylines, medium roads, segments, rings, runways, points.
 function drawLayer(x,rc,L){
 if(!L)return;
-function path(a,i0){x.beginPath();for(var i=i0;i<a.length;i+=2){var p=pxOf(a[i],a[i+1],rc);i===i0?x.moveTo(p.x,p.y):x.lineTo(p.x,p.y)}}
-if(L.w&&L.w.length){x.fillStyle=C_WATER;L.w.forEach(function(pg){path(pg,0);x.closePath();x.fill()})}                    // water fills
+function path(a,i0){x.beginPath();for(var i=i0;i<a.length;i+=2){var p=pxC(a[i],a[i+1],rc);i===i0?x.moveTo(p.x,p.y):x.lineTo(p.x,p.y)}}
+// water: fill the WHOLE group as ONE even-odd path so ocean(outer box) minus continent(inner
+// ring) renders land as a HOLE instead of a solid blue box; clamped coords keep the fill fast.
+if(L.w&&L.w.length){x.fillStyle=C_WATER;x.beginPath();
+  L.w.forEach(function(pg){for(var i=0;i<pg.length;i+=2){var p=pxC(pg[i],pg[i+1],rc);i?x.lineTo(p.x,p.y):x.moveTo(p.x,p.y)}x.closePath()});
+  x.fill('evenodd')}
 if(L.p){x.lineWidth=1;L.p.forEach(function(ln){x.strokeStyle=polyCol(ln[0]);dsh(x,polyDash(ln[0]));path(ln,1);x.stroke()});dsh(x,0)}  // coast/border/state/road/river/restricted
 if(L.mr&&L.mr.length){x.strokeStyle=C_MROAD;x.lineWidth=1;L.mr.forEach(function(ln){path(ln,0);x.stroke()})}             // medium/regional roads
-if(L.s){L.s.forEach(function(s){var t=s[0];x.strokeStyle=t===0?C_RIVER:t===2?C_COAST:C_GLIDE;dsh(x,t===1);var a=pxOf(s[1],s[2],rc),b=pxOf(s[3],s[4],rc);x.beginPath();x.moveTo(a.x,a.y);x.lineTo(b.x,b.y);x.stroke()});dsh(x,0)}  // rivers/coast/glidepath
-if(L.rg){var mpp=MC.scl/111320;L.rg.forEach(function(g){var rp=g[2]*mpp;if(rp<2)return;var c=pxOf(g[0],g[1],rc);x.strokeStyle=RING_COL[g[3]]||C_RESTR;dsh(x,1);x.beginPath();x.arc(c.x,c.y,rp,0,7);x.stroke()});dsh(x,0)}  // airport distance rings
-if(L.rw){x.strokeStyle=C_RWY;x.lineWidth=1;var cl=coslat();L.rw.forEach(function(r){var hr=r[2]*Math.PI/180,hf=r[3]/2,dN=hf*Math.cos(hr),dE=hf*Math.sin(hr);var a=pxOf(r[0]+dN/111320,r[1]+dE/(111320*cl),rc),b=pxOf(r[0]-dN/111320,r[1]-dE/(111320*cl),rc);x.beginPath();x.moveTo(a.x,a.y);x.lineTo(b.x,b.y);x.stroke()})}  // runways
+if(L.s){L.s.forEach(function(s){var t=s[0];x.strokeStyle=t===0?C_RIVER:t===2?C_COAST:C_GLIDE;dsh(x,t===1);var a=pxC(s[1],s[2],rc),b=pxC(s[3],s[4],rc);x.beginPath();x.moveTo(a.x,a.y);x.lineTo(b.x,b.y);x.stroke()});dsh(x,0)}  // rivers/coast/glidepath
+if(L.rg){var mpp=MC.scl/111320;L.rg.forEach(function(g){var rp=g[2]*mpp;if(rp<2||rp>20000)return;var c=pxC(g[0],g[1],rc);x.strokeStyle=RING_COL[g[3]]||C_RESTR;dsh(x,1);x.beginPath();x.arc(c.x,c.y,rp,0,7);x.stroke()});dsh(x,0)}  // airport distance rings
+if(L.rw){x.strokeStyle=C_RWY;x.lineWidth=1;var cla=coslat();L.rw.forEach(function(r){var hr=r[2]*Math.PI/180,hf=r[3]/2,dN=hf*Math.cos(hr),dE=hf*Math.sin(hr);var a=pxC(r[0]+dN/111320,r[1]+dE/(111320*cla),rc),b=pxC(r[0]-dN/111320,r[1]-dE/(111320*cla),rc);x.beginPath();x.moveTo(a.x,a.y);x.lineTo(b.x,b.y);x.stroke()})}  // runways
 if(L.a)drawPoints(x,rc,L.a)}
 function drawPoints(x,rc,A){var lab=MC.scl>1200;x.font='9px monospace';x.textAlign='left';
 A.forEach(function(a){var p=pxOf(a[0],a[1],rc),t=a[2],r=3;

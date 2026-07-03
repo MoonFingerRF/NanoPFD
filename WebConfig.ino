@@ -452,11 +452,12 @@ static void cfgHandleBasemap() {
   // ---- polylines : "p":[[type,la,lo,...],...] (type drives the color, matching the ND) ----
   chunk += "],\"p\":[";
   { const ChartPoly *POLYS = LOD_POLYS[lod]; int np = LOD_NPOLYS[lod]; bool pf = true;
-    // arrays are lat-sorted (la0): binary-search to the viewport band instead of scanning all N.
-    // -2 deg start margin covers long polylines (state/border) whose la0 is below the window.
-    for (int i = chartPolyLower(POLYS, np, qla0 - 2.0f); i < np && POLYS[i].la0 <= qla1; i++) {
+    // Linear scan + full bbox cull. A lat-window binary search is UNSAFE here: coast/border
+    // polylines span many degrees of latitude, so one whose la0 sits below the window would be
+    // skipped by the search start and the border would vanish at mid zooms.
+    for (int i = 0; i < np; i++) {
       const ChartPoly &P = POLYS[i];
-      if (P.la1 < qla0 || P.lo1 < qlo0 || P.lo0 > qlo1) continue;
+      if (P.la1 < qla0 || P.la0 > qla1 || P.lo1 < qlo0 || P.lo0 > qlo1) continue;
       if (!pf) chunk += ","; pf = false;
       chunk += "["; chunk += String(P.type);
       for (int k = 0; k < P.n; k++) { chunk += ","; chunk += String(P.pts[2*k],4); chunk += ","; chunk += String(P.pts[2*k+1],4); bmFlush(chunk); }
@@ -478,11 +479,10 @@ static void cfgHandleBasemap() {
 
   // ---- medium/regional roads (the dense street layer) : "mr":[[la,lo,...],...], close zoom ----
   chunk += "],\"mr\":[";
-  if (lod >= 5) { bool mf = true; int mv = 0;   // binary-search the lat band; -0.1 deg covers a street's span.
-    // Hard vertex cap: the street layer is dense, so a wide viewport can't dump the whole region.
-    for (int i = chartPolyLower(MEDROADS, N_MEDROADS, qla0 - 0.1f); i < N_MEDROADS && MEDROADS[i].la0 <= qla1 && mv < 40000; i++) {
+  if (lod >= 5) { bool mf = true; int mv = 0;   // hard vertex cap so a dense viewport can't dump the whole layer
+    for (int i = 0; i < N_MEDROADS && mv < 40000; i++) {
       const ChartPoly &P = MEDROADS[i];
-      if (P.la1 < qla0 || P.lo1 < qlo0 || P.lo0 > qlo1) continue;
+      if (P.la1 < qla0 || P.la0 > qla1 || P.lo1 < qlo0 || P.lo0 > qlo1) continue;
       if (!mf) chunk += ","; mf = false; chunk += "[";
       for (int k = 0; k < P.n; k++) { if (k) chunk += ","; chunk += String(P.pts[2*k],4); chunk += ","; chunk += String(P.pts[2*k+1],4); bmFlush(chunk); }
       chunk += "]"; bmFlush(chunk); mv += P.n;
