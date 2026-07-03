@@ -120,6 +120,15 @@ static int           gPushLines = 0;                   // PROF: lines actually p
 // the other bounce half — split polling; the queued/ISR async path deadlocks on
 // this panel, see RM690B0.h).
 static void amoPushBand(const uint8_t *comp, const uint16_t *lineLen, int y0, int y1) {
+  // RM690B0-family AMOLEDs require EVEN-ALIGNED partial-update windows: a RASET
+  // starting on an odd row is rounded inside the controller and the band lands one
+  // row off — with band boundaries changing every frame, the whole image wobbled
+  // +-1 px vertically (eyes-on find; full-frame pushes always start at row 0 and
+  // never showed it). Expand each band to even start / odd end; the extra edge
+  // rows decode from the same valid frame, so this is purely widening.
+  y0 &= ~1;
+  y1 |= 1;
+  if (y1 >= RGB_HEIGHT) y1 = RGB_HEIGHT - 1;
   gAmo.setAddrWindow(0, (uint16_t)y0, RGB_WIDTH - 1, (uint16_t)y1);
   gAmo.ramBegin();
   bool inflight = false;

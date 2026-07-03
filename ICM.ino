@@ -84,14 +84,12 @@ bool icmBegin() {
     if (icm20948.initializeDMP() != ICM_20948_Stat_Ok) continue;
     icmLoadBias();                          // restore saved compass/gyro/accel cal (if any)
     bool ok = true;
-    // initializeDMP() sets the DMP base rate to 1125/(1+19) = 56.25 Hz — fine when the
-    // display ran ~13 fps, but the render loop now draws ~48 fps and the attitude source
-    // must outpace it or frames repeat identical data. SMPLRT_DIV 9 -> 112.5 Hz base
-    // (~2.3x the fps). Quat9's gyro+mag fusion is rate-agnostic; we deliberately avoid
-    // the more aggressive DIV 4 (225 Hz), which strays further from the DMP firmware's
-    // calibration timing assumptions for little visual gain.
-    ICM_20948_smplrt_t smplrt; smplrt.g = 9; smplrt.a = 9;
-    ok &= (icm20948.setSampleRate((ICM_20948_Internal_Acc | ICM_20948_Internal_Gyr), smplrt) == ICM_20948_Stat_Ok);
+    // The DMP base rate STAYS at initializeDMP()'s 56.25 Hz (SMPLRT_DIV 19). Raising
+    // it to 112.5 Hz was tried to outpace the ~49 fps display — but the DMP3
+    // firmware's fusion + gyro-bias calibration loops are compiled for the 56.25 Hz
+    // timing, and at 2x the quaternion drifted badly (hardware-observed). Correct
+    // fusion beats fresh frames: 56 Hz vs ~49 fps means an occasional repeated
+    // attitude sample, which is invisible; drift is not.
     ok &= (icm20948.enableDMPSensor(INV_ICM20948_SENSOR_ORIENTATION) == ICM_20948_Stat_Ok);         // RV: attitude + heading (Quat9)
     ok &= (icm20948.enableDMPSensor(INV_ICM20948_SENSOR_RAW_ACCELEROMETER) == ICM_20948_Stat_Ok);   // g-meter / slip ball
     ok &= (icm20948.setDMPODRrate(DMP_ODR_Reg_Quat9, 0) == ICM_20948_Stat_Ok);  // 0 = max (the base rate)
