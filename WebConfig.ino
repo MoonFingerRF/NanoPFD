@@ -410,6 +410,14 @@ static void cfgHandleBasemap() {
   float qla1 = cfgServer.hasArg("la1") ? cfgServer.arg("la1").toFloat() :  90.0f;
   float qlo0 = cfgServer.hasArg("lo0") ? cfgServer.arg("lo0").toFloat() : -180.0f;
   float qlo1 = cfgServer.hasArg("lo1") ? cfgServer.arg("lo1").toFloat() :  180.0f;
+  // Harden the window: a direct or degenerate request (non-finite, inverted, or out-of-range
+  // bounds) must not defeat the cull and serialize a whole LOD to this single-threaded server.
+  if (!isfinite(qla0) || !isfinite(qla1)) { qla0 = -90.0f;  qla1 = 90.0f;  }
+  if (!isfinite(qlo0) || !isfinite(qlo1)) { qlo0 = -180.0f; qlo1 = 180.0f; }
+  if (qla0 > qla1) { float t = qla0; qla0 = qla1; qla1 = t; }
+  if (qlo0 > qlo1) { float t = qlo0; qlo0 = qlo1; qlo1 = t; }
+  if (qla0 < -90.0f)  qla0 = -90.0f;   if (qla1 > 90.0f)   qla1 = 90.0f;
+  if (qlo0 < -180.0f) qlo0 = -180.0f;  if (qlo1 > 180.0f)  qlo1 = 180.0f;
 
   cfgServer.setContentLength(CONTENT_LENGTH_UNKNOWN);
   cfgServer.send(200, "application/json", "");
@@ -421,7 +429,12 @@ static void cfgHandleBasemap() {
     if (P.la1 < qla0 || P.la0 > qla1 || P.lo1 < qlo0 || P.lo0 > qlo1) continue;   // bbox cull
     if (!pf) chunk += ","; pf = false;
     chunk += "[";
-    for (int k = 0; k < P.n; k++) { if (k) chunk += ","; chunk += String(P.pts[2 * k], 4); chunk += ","; chunk += String(P.pts[2 * k + 1], 4); }
+    for (int k = 0; k < P.n; k++) {
+      if (k) chunk += ","; chunk += String(P.pts[2 * k], 4); chunk += ","; chunk += String(P.pts[2 * k + 1], 4);
+      // flush mid-polyline too: a single coastline can carry >1000 points, which would
+      // otherwise balloon `chunk` to tens of KB before the per-polyline flush below.
+      if (chunk.length() > 1500) { cfgServer.sendContent(chunk); chunk = ""; }
+    }
     chunk += "]";
     if (chunk.length() > 1500) { cfgServer.sendContent(chunk); chunk = ""; }
   }

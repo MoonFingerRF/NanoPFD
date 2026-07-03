@@ -310,22 +310,28 @@ var WP=[],MC={lat:39.1,lon:-84.5,scl:600},MG={lat:0,lon:0,ok:0},ploaded=false;
 // Basemap LOD streaming: a small global COARSE layer (always drawn for orientation)
 // plus finer LOD tiles fetched on demand as you zoom in — only the tiles currently in
 // view, and only the LOD the zoom warrants, so fine detail never streams all at once.
-var COARSE=null,TILES={},tileTimer=null;   // TILES key 'lod:tx:ty' -> {p,a} | 'pending'
-var TILEDEG=[8,4,2,1,0.5,0.25,0.25];       // tile size (deg) per LOD (coarser LOD = bigger tile)
-function lodForScale(){var s=MC.scl;return s<120?0:s<300?1:s<700?2:s<1600?3:s<3800?4:s<9000?5:6}
-function visBBox(rc,pad){var a=llOf(-pad,-pad,rc),b=llOf(rc.width+pad,rc.height+pad,rc);
-return{la0:b.lat,la1:a.lat,lo0:a.lon,lo1:b.lon}}   // a=top-left, b=bottom-right in screen space
-function ensureTiles(){var cv=$('pmap');if(!cv)return;var rc={width:cv.clientWidth,height:cv.clientHeight};
-var lod=lodForScale();if(lod<=1)return;   // <=1 is covered by the coarse background
-var td=TILEDEG[lod],bb=visBBox(rc,60);
-var x0=Math.floor(bb.lo0/td),x1=Math.floor(bb.lo1/td),y0=Math.floor(bb.la0/td),y1=Math.floor(bb.la1/td);
-for(var tx=x0;tx<=x1;tx++)for(var ty=y0;ty<=y1;ty++){var key=lod+':'+tx+':'+ty;
-if(TILES[key])continue;TILES[key]='pending';
-(function(key){var g=key.split(':'),L=+g[0],TX=+g[1],TY=+g[2],D=TILEDEG[L];
-fetch('/basemap?lod='+L+'&la0='+(TY*D)+'&la1='+((TY+1)*D)+'&lo0='+(TX*D)+'&lo1='+((TX+1)*D))
-.then(function(r){return r.ok?r.json():null}).then(function(d){TILES[key]=d||{p:[],a:[]};drawMap()})
-.catch(function(){TILES[key]={p:[],a:[]}})})(key)}}
-function scheduleTiles(){clearTimeout(tileTimer);tileTimer=setTimeout(ensureTiles,140)}
+// Detail streaming: one basemap layer at a time (never composite two LODs). COARSE is the
+// national lod-1 overview (first paint + fallback); BASE is the current detail layer for the
+// visible box, fetched in ONE request per zoom/pan so the single-threaded device server isn't
+// hammered with a grid of tile requests. lodForScale is tuned so wide/regional views (where
+// the old mapping felt ~4x too coarse) jump ~2 LODs finer, tapering back toward the old cost
+// profile at deep zoom where the extra vertices aren't worth the wire traffic.
+var COARSE=null,BASE=null,baseReq=0,baseTimer=null;
+function lodForScale(){var s=MC.scl;return s<27?0:s<67?1:s<156?2:s<400?3:s<1800?4:s<4200?5:6}
+function viewBox(rc,f){var a=llOf(0,0,rc),b=llOf(rc.width,rc.height,rc);   // a=top-left, b=bottom-right
+var dla=(a.lat-b.lat)*f,dlo=(b.lon-a.lon)*f;
+return{la0:b.lat-dla,la1:a.lat+dla,lo0:a.lon-dlo,lo1:b.lon+dlo}}
+function boxCovers(x,rc){var a=llOf(0,0,rc),b=llOf(rc.width,rc.height,rc);
+return x.la0<=b.lat&&x.la1>=a.lat&&x.lo0<=a.lon&&x.lo1>=b.lon}
+function ensureBase(){var cv=$('pmap');if(!cv)return;var rc={width:cv.clientWidth,height:cv.clientHeight};
+if(!rc.width||!rc.height)return;                      // tab still laying out: don't cache a degenerate box
+var lod=lodForScale();if(lod<=1){BASE=null;return;}   // low zoom: COARSE overview is enough
+if(BASE&&BASE.lod===lod&&boxCovers(BASE,rc))return;    // current layer already covers the view
+var box=viewBox(rc,0.4),id=++baseReq;                  // fetch a padded viewport so small pans reuse it
+fetch('/basemap?lod='+lod+'&la0='+box.la0.toFixed(4)+'&la1='+box.la1.toFixed(4)+'&lo0='+box.lo0.toFixed(4)+'&lo1='+box.lo1.toFixed(4))
+.then(function(r){return r.ok?r.json():null}).then(function(d){if(id!==baseReq||!d)return;   // superseded/failed
+BASE={lod:lod,la0:box.la0,la1:box.la1,lo0:box.lo0,lo1:box.lo1,p:d.p||[],a:d.a||[]};drawMap()}).catch(function(){})}
+function scheduleBase(){clearTimeout(baseTimer);baseTimer=setTimeout(ensureBase,90)}
 function coslat(){return Math.cos(MC.lat*Math.PI/180)}
 function pxOf(la,lo,rc){return{x:rc.width/2+(lo-MC.lon)*coslat()*MC.scl,y:rc.height/2-(la-MC.lat)*MC.scl}}
 function llOf(px,py,rc){return{lat:MC.lat-(py-rc.height/2)/MC.scl,lon:MC.lon+(px-rc.width/2)/(coslat()*MC.scl)}}
@@ -340,14 +346,11 @@ wpList();if(!COARSE)fetch('/basemap?lod=1').then(function(r){return r.ok?r.json(
 }).catch(function(){ploaded=true;wpList();drawMap()})}
 function drawBase(x,rc){
 function drawLn(ln){x.beginPath();for(var i=0;i<ln.length;i+=2){var p=pxOf(ln[i],ln[i+1],rc);i?x.lineTo(p.x,p.y):x.moveTo(p.x,p.y)}x.stroke()}
-var aps=[];
-if(COARSE&&COARSE.p){x.strokeStyle='#232f38';x.lineWidth=1;COARSE.p.forEach(drawLn);if(COARSE.a)aps=COARSE.a.slice()}
-var lod=lodForScale();
-if(lod>1){var td=TILEDEG[lod],bb=visBBox(rc,60);   // finer detail on top, current-zoom tiles only
-var x0=Math.floor(bb.lo0/td),x1=Math.floor(bb.lo1/td),y0=Math.floor(bb.la0/td),y1=Math.floor(bb.la1/td);
-x.strokeStyle='#2d3c48';
-for(var tx=x0;tx<=x1;tx++)for(var ty=y0;ty<=y1;ty++){var t=TILES[lod+':'+tx+':'+ty];
-if(!t||t==='pending'||!t.p)continue;t.p.forEach(drawLn);if(t.a)aps=aps.concat(t.a)}}
+// exactly ONE basemap layer is drawn — the detail layer when we have it, else the coarse
+// overview — so two different-resolution coastlines never ghost on top of each other.
+var lod=lodForScale(),layer=(lod>1&&BASE)?BASE:COARSE;
+if(layer&&layer.p){x.strokeStyle=(layer===COARSE)?'#232f38':'#2d3c48';x.lineWidth=1;layer.p.forEach(drawLn)}
+var aps=(layer&&layer.a)?layer.a:[];
 x.fillStyle='#39505f';x.font='9px monospace';
 aps.forEach(function(ap){var p=pxOf(ap.lat,ap.lon,rc);
 if(p.x<-20||p.x>rc.width+20||p.y<-20||p.y>rc.height+20)return;
@@ -359,7 +362,7 @@ x.strokeStyle='#141a1f';x.lineWidth=1;x.fillStyle='#3a444d';x.font='9px monospac
 var tl=llOf(0,0,rc),br=llOf(w,h,rc);
 for(var lo=Math.ceil(tl.lon/step)*step;lo<br.lon;lo+=step){var p=pxOf(MC.lat,lo,rc);x.beginPath();x.moveTo(p.x,0);x.lineTo(p.x,h);x.stroke();x.fillText(lo.toFixed(2),p.x+2,h-3)}
 for(var la=Math.floor(tl.lat/step)*step;la>br.lat;la-=step){var p=pxOf(la,MC.lon,rc);x.beginPath();x.moveTo(0,p.y);x.lineTo(w,p.y);x.stroke();x.fillText(la.toFixed(2),2,p.y-2)}
-drawBase(x,rc);scheduleTiles();   // stream any newly-visible LOD tiles for this zoom/pan
+drawBase(x,rc);scheduleBase();   // stream the visible detail layer for this zoom/pan
 if(MG.ok){var g=pxOf(MG.lat,MG.lon,rc);x.fillStyle='#37d067';x.beginPath();x.arc(g.x,g.y,4,0,7);x.fill();x.fillText('GPS',g.x+6,g.y+3)}
 x.strokeStyle='#fd6800';x.lineWidth=2;x.beginPath();
 WP.forEach(function(wp,i){var p=pxOf(wp.lat,wp.lon,rc);i?x.lineTo(p.x,p.y):x.moveTo(p.x,p.y)});x.stroke();
