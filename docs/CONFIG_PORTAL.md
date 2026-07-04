@@ -100,9 +100,17 @@ Most controls **apply live** — you'll see the panel change as you adjust them.
 - **Mount trim** + **Set level** — see [Mounting the IMU at any angle](#mounting-the-imu-at-any-angle).
 
 ### Display
-A color picker for each of the 15 palette entries (Sky, Ground, Traffic, Water, Roads, …). The
-swatch is the chosen color; the panel updates instantly. *Note:* the LilyGO AMOLED (BOARD_D)
-quantizes to 8-bit color, so its on-screen shade is coarser than the picker (most visible on blues).
+- **Attitude symbol** — the fixed aircraft reference over the artificial horizon. Choose **Delta
+  wings** (the classic symbol) or **Split brackets** — a horizontal bar on each side that hooks
+  90° down as it nears the centre, leaving the middle open for the boresight and future ILS
+  crosshairs. Black with a white outline, like the wings.
+
+  <p align="center"><img src="pfd-brackets.svg" width="300" alt="PFD with the split-bracket attitude symbol"/></p>
+
+- **Color palette** — a color picker for each of the 15 palette entries (Sky, Ground, Traffic,
+  Water, Roads, …). The swatch is the chosen color; the panel updates instantly. *Note:* the LilyGO
+  AMOLED (BOARD_D) quantizes to 8-bit color, so its on-screen shade is coarser than the picker
+  (most visible on blues).
 
 ### Nav
 - **Map zoom** — sets the moving-map range (same ladder as the on-screen pinch/tap zoom).

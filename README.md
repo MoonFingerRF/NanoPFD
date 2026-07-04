@@ -117,8 +117,9 @@ scroll; wraps 31.00 → 28.00. Shown above the altitude tape; also settable from
 The range readout is top-left; it turns orange in the magnified "field" mode (opt-in setting).
 
 **The web configurator** — join the **`NanoPFD`** WiFi network, open `http://192.168.4.1`:
-live settings (orientation + any-angle SET LEVEL mounting trim, colour palette, units,
-V-speeds, smoothing), a **flight-plan editor** (tap a chart-matched moving map that mirrors the
+live settings (orientation + any-angle SET LEVEL mounting trim, colour palette, a switchable
+attitude symbol — classic delta wings or open-centre split brackets, units, V-speeds, smoothing),
+a **flight-plan editor** (tap a chart-matched moving map that mirrors the
 ND's own layers and colours, routes draw on the ND in yellow),
 and a **flight log** with live once-a-second plots of the last 30 minutes (GPS speed, airspeed,
 altitude, g) plus CSV download. Full guide: **[docs/CONFIG_PORTAL.md](docs/CONFIG_PORTAL.md)**.
