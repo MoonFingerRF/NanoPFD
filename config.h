@@ -38,7 +38,7 @@
 //
 //  BOARD_C — Waveshare ESP32-S3-Touch-LCD-2.8B (touch): a SINGLE 480x640 RGB-IPS
 //  panel (ST7701S). Selects the COMBINED build — PFD (no compass) on top + ND /
-//  compass below, on one screen. To use it, set BOARD_C 1 and BOARD_A 0. The
+//  compass below, on one screen. To use it, set BOARD_C 1 (and BOARD_D 0). The
 //  dual-display BOARD_A build is left completely unchanged.
 //
 //  BOARD_D — LilyGO T4-S3 (touch): a SINGLE 2.41" RM690B0 AMOLED (600x450 native,
@@ -46,11 +46,11 @@
 //  Same COMBINED build as BOARD_C (PFD over ND). GPS UART + sensor I2C are remapped
 //  to the board's broken-out header pins (the onboard 6/7 I2C is the touch/PMU bus).
 //
-//  Enable exactly ONE board.
+//  Enable exactly ONE board. The repo default is BOARD_D (the recommended display).
 // ============================================================================
-#define BOARD_A 1
+#define BOARD_A 0
 #define BOARD_C 0
-#define BOARD_D 0
+#define BOARD_D 1
 
 #if (BOARD_A + BOARD_C + BOARD_D) != 1
 #error "Enable exactly one board (BOARD_A, BOARD_C, or BOARD_D) in config.h"
