@@ -879,10 +879,10 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
     // Split brackets: a horizontal bar each side that hooks 90 deg DOWN as it nears the centre,
     // leaving the very centre open (for the boresight dot + future ILS crosshairs). Black fill
     // with a 1 px white outline (drawn as a grown white shape, then the black inset on top).
-    int barTh = height / 40; if (barTh < 2) barTh = 2;   // bar thickness (scales per display)
-    int gapH  = height / 42;                             // half-gap at the centre (open middle)
+    int barTh = height / 80; if (barTh < 2) barTh = 2;   // bar thickness (slim)
+    int gapH  = height / 21;                             // half-gap at the centre (wide open middle)
     int barO  = std1 + std5;                             // outer reach (a bit past the old wing tip)
-    int drop  = barTh * 2;                               // short 90-deg downward hook
+    int drop  = height / 20;                             // short 90-deg downward hook
     int yT    = midPointY - barTh / 2;                   // top of the horizontal bar
     int vh    = drop + barTh / 2;                        // vertical hook height (bar top -> midY+drop)
     for (int sgn = -1; sgn <= 1; sgn += 2) {             // -1 = left bracket, +1 = right bracket
@@ -896,7 +896,7 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
       canvas->fillRect(hx, yT, hw, barTh, IBLACK);                    // black fill
       canvas->fillRect(vx, yT, barTh, vh,  IBLACK);
     }
-    int dh = barTh;                                      // small centre boresight dot
+    int dh = height / 160; if (dh < 2) dh = 2;           // tiny centre boresight dot
     canvas->fillRect(midPointX - dh / 2 - 1, midPointY - dh / 2 - 1, dh + 2, dh + 2, IWHITE);
     canvas->fillRect(midPointX - dh / 2,     midPointY - dh / 2,     dh,     dh,     IBLACK);
   } else {
