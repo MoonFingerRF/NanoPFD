@@ -431,12 +431,13 @@ static void cfgHandleBasemap() {
   String chunk; chunk.reserve(1900);
   chunk = "{\"lod\":" + String(lod);
 
-  // ---- water fills (ocean+lake) : "w":[[la,lo,...],...] . Ocean only zoomed out (its
-  // continent-spanning ring can't cull); lakes at every LOD. Client fills these dark blue.
+  // ---- water fills (ocean+lake) : "w":[[la,lo,...],...] , client fills dark blue (even-odd).
+  // Ocean + lakes at EVERY LOD so water stays blue as you zoom in. (The device drops ocean at
+  // close zoom because re-filling its whole-US continent ring every frame is slow, but the web
+  // fetches it once per zoom and clamps the fill, so that cost doesn't apply here.)
   chunk += ",\"w\":[";
   { bool wf = true;
     for (int pass = 0; pass < 2; pass++) {
-      if (pass == 0 && lod > 2) continue;                        // ocean: zoomed-out LODs only
       const ChartFill *F = pass ? LOD_LAKE[lod] : LOD_OCEAN[lod];
       int nf = pass ? LOD_NLAKE[lod] : LOD_NOCEAN[lod];
       for (int i = 0; i < nf; i++) {
