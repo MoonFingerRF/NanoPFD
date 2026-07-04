@@ -72,7 +72,12 @@ line** with a **yellow marker + name** at each waypoint.
 - **Tap** an empty spot to drop a waypoint there.
 - **Drag** a marker to move it; **pinch** or **scroll-wheel** to zoom; **drag** empty space to pan.
 - The **green dot** is your live GPS position; **Center on GPS** recenters on it.
-- A coarse basemap (coastlines/borders + major airports) and a lat/lon grid give you context.
+- The basemap is drawn from the **same chart data and colors as the ND**: dark-blue water,
+  white coast/borders, grey (dashed) state lines, dark-grey interstates, sky-blue rivers, tan
+  coast, red restricted airspace, and cyan/green/yellow airport rings with towered (blue),
+  non-towered (magenta) and navaid symbols. Detail streams in as you zoom — the finest levels
+  add the medium/street road layer — and only the visible area is fetched, one request per
+  zoom, so it stays quick even over the device's own Wi-Fi.
 
 **In the list**, edit each waypoint's **name** (≤ 8 chars) and exact **lat/lon**, or tap **✕** to
 delete it. **+ Waypoint** adds one at the map center; **Clear** removes all.
