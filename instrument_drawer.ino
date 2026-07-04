@@ -934,6 +934,22 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
     canvas->print(num);
   }
 
+  // ---- Remote ID PROXIMITY warning on the PFD (dual display only) -----------
+  // Far left, below the ground-speed block, mirroring the ND's orange PROXIMITY
+  // flag (n_rid_seen). The combined boards show the ND on the same panel, so its
+  // own flag already covers them; the dual display's PFD is a separate screen.
+#if !COMBINED_DISPLAY
+  if (s->n_rid_seen > 0) {
+    canvas->setFont();
+    canvas->setTextSize(1);
+    canvas->setTextColor(IORANGE);
+    int gsRow2 = midPointY + stdW2 + 4 + 10 * lyt::txtScale(width);   // GS value row (matches the GS block above)
+    canvas->setCursor(2, gsRow2 + 18 * lyt::txtScale(width));         // 8 px glyph + >=10 px gap under the GS text
+    canvas->print("PROXIMITY");
+    canvas->setTextColor(IWHITE);
+  }
+#endif
+
   // ---- Vertical Speed Indicator (thin bar on the far right edge) -----------
   // Pointer position is proportional to climb/descent rate, clamped to
   // +/-gVsiFs ft/sec (center = level). Indentation ticks every VSI_TICK
