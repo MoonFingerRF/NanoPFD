@@ -144,7 +144,7 @@ void drawArrowNumber(MyCanvas8 *canvas, const char *str, int x, int y, int w, in
     case 0:
       {
         int pointW = h / 4;
-        int pointL = 6 * canvas->textScale;   // point length (scaled per display); box still clears the g-meter/VSI
+        int pointL = 6 * canvas->textScale - (BOARD_D ? 2 : 0);   // point length; -2px on BOARD_D to clear its tighter layout
         x -= (w / 2) + pointL;
         canvas->fillRect(x - w / 2, y - h / 2, w, h, IBLACK);
         canvas->fillTriangle(x + w / 2, y + pointW, x + w / 2, y - pointW, x + w / 2 + pointL, y, IBLACK);
@@ -161,7 +161,7 @@ void drawArrowNumber(MyCanvas8 *canvas, const char *str, int x, int y, int w, in
     case 1:
       {
         int pointW = h / 4;
-        int pointL = 6 * canvas->textScale;   // point length (scaled per display); box still clears the g-meter/VSI
+        int pointL = 6 * canvas->textScale - (BOARD_D ? 2 : 0);   // point length; -2px on BOARD_D to clear its tighter layout
         x += (w / 2) + pointL;
         canvas->fillRect(x - w / 2, y - h / 2, w, h, IBLACK);
         canvas->fillTriangle(x - w / 2, y + pointW, x - w / 2, y - pointW, x - w / 2 - pointL, y, IBLACK);
@@ -587,7 +587,7 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
   else
     sprintf(str, "N/A");
   canvas->setFont(&FreeMono9pt7b);
-  drawArrowNumber(canvas, str, midPointX - stdW1 - 2, midPointY, 46 * lyt::txtScale(width), 33 * lyt::txtScale(width), 0);   // 46 wide: fits 4 digits
+  drawArrowNumber(canvas, str, midPointX - stdW1 - 2, midPointY, 46 * lyt::txtScale(width) - (BOARD_D ? 5 : 0), 33 * lyt::txtScale(width), 0);   // 46 wide (fits 4 digits); -5px on BOARD_D
   canvas->setFont();
   PFD_PROF(2, _pt);
 
@@ -627,7 +627,7 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
   canvas->setTextColor(IWHITE);   // reset from the IGREY unit label above so alt matches the airspeed readout
   canvas->setFont(&FreeMono9pt7b);
   drawArrowNumber(canvas, str, midPointX + stdW1 + lyt::scaled(2, width), midPointY,
-                  lyt::scaled(46, width), lyt::scaled(33, width), 1);   // 46 wide: fits 4 digits
+                  lyt::scaled(46, width) - (BOARD_D ? 5 : 0), lyt::scaled(33, width), 1);   // 46 wide (fits 4 digits); -5px on BOARD_D
   PFD_PROF(3, _pt);
   canvas->setFont();
 
