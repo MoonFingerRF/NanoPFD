@@ -63,17 +63,17 @@
 <text x="40" y="65" font-family="monospace" font-size="9" fill="#FFFFFF">1</text>
 <text x="46" y="65" font-family="monospace" font-size="9" fill="#FFFFFF">2</text>
 <text x="52" y="65" font-family="monospace" font-size="9" fill="#FFFFFF">0</text>
-<rect x="21" y="104" width="37" height="33" fill="#000000"/>
-<polygon points="57,128 57,112 66,120 " fill="#000000" shape-rendering="crispEdges"/>
-<line x1="21.5" y1="136.5" x2="57.5" y2="136.5" stroke="#ADAAAD"/>
-<line x1="21.5" y1="104.5" x2="57.5" y2="104.5" stroke="#ADAAAD"/>
-<line x1="21.5" y1="104.5" x2="21.5" y2="136.5" stroke="#ADAAAD"/>
-<line x1="57.5" y1="136.5" x2="57.5" y2="128.5" stroke="#ADAAAD"/>
-<line x1="57.5" y1="128.5" x2="66.5" y2="120.5" stroke="#ADAAAD"/>
-<line x1="57.5" y1="112.5" x2="66.5" y2="120.5" stroke="#ADAAAD"/>
-<line x1="57.5" y1="104.5" x2="57.5" y2="112.5" stroke="#ADAAAD"/>
-<text x="29" y="125" font-family="monospace" font-size="14" fill="#FFFFFF">9</text>
-<text x="40" y="125" font-family="monospace" font-size="14" fill="#FFFFFF">5</text>
+<rect x="14" y="104" width="46" height="33" fill="#000000"/>
+<polygon points="60,128 60,112 66,120 " fill="#000000" shape-rendering="crispEdges"/>
+<line x1="14.5" y1="136.5" x2="60.5" y2="136.5" stroke="#ADAAAD"/>
+<line x1="14.5" y1="104.5" x2="60.5" y2="104.5" stroke="#ADAAAD"/>
+<line x1="14.5" y1="104.5" x2="14.5" y2="136.5" stroke="#ADAAAD"/>
+<line x1="60.5" y1="136.5" x2="60.5" y2="128.5" stroke="#ADAAAD"/>
+<line x1="60.5" y1="128.5" x2="66.5" y2="120.5" stroke="#ADAAAD"/>
+<line x1="60.5" y1="112.5" x2="66.5" y2="120.5" stroke="#ADAAAD"/>
+<line x1="60.5" y1="104.5" x2="60.5" y2="112.5" stroke="#ADAAAD"/>
+<text x="27" y="125" font-family="monospace" font-size="14" fill="#FFFFFF">9</text>
+<text x="38" y="125" font-family="monospace" font-size="14" fill="#FFFFFF">5</text>
 <rect x="35" y="26" width="45" height="36" fill="#000000"/>
 <rect x="35" y="179" width="45" height="36" fill="#000000"/>
 <rect x="35" y="180" width="45" height="1" fill="#FFFFFF"/>
@@ -107,18 +107,18 @@
 <rect x="212" y="69" width="9" height="1" fill="#FFFFFF"/>
 <rect x="212" y="60" width="3" height="1" fill="#FFFFFF"/>
 <rect x="212" y="52" width="5" height="1" fill="#FFFFFF"/>
-<rect x="223" y="104" width="37" height="33" fill="#000000"/>
-<polygon points="223,128 223,112 214,120 " fill="#000000" shape-rendering="crispEdges"/>
-<line x1="223.5" y1="136.5" x2="259.5" y2="136.5" stroke="#ADAAAD"/>
-<line x1="223.5" y1="104.5" x2="259.5" y2="104.5" stroke="#ADAAAD"/>
-<line x1="259.5" y1="104.5" x2="259.5" y2="136.5" stroke="#ADAAAD"/>
-<line x1="223.5" y1="136.5" x2="223.5" y2="128.5" stroke="#ADAAAD"/>
-<line x1="223.5" y1="128.5" x2="214.5" y2="120.5" stroke="#ADAAAD"/>
-<line x1="223.5" y1="112.5" x2="214.5" y2="120.5" stroke="#ADAAAD"/>
-<line x1="223.5" y1="104.5" x2="223.5" y2="112.5" stroke="#ADAAAD"/>
-<text x="225" y="125" font-family="monospace" font-size="14" fill="#ADAAAD">8</text>
-<text x="236" y="125" font-family="monospace" font-size="14" fill="#ADAAAD">5</text>
-<text x="247" y="125" font-family="monospace" font-size="14" fill="#ADAAAD">0</text>
+<rect x="220" y="104" width="46" height="33" fill="#000000"/>
+<polygon points="220,128 220,112 214,120 " fill="#000000" shape-rendering="crispEdges"/>
+<line x1="220.5" y1="136.5" x2="266.5" y2="136.5" stroke="#ADAAAD"/>
+<line x1="220.5" y1="104.5" x2="266.5" y2="104.5" stroke="#ADAAAD"/>
+<line x1="266.5" y1="104.5" x2="266.5" y2="136.5" stroke="#ADAAAD"/>
+<line x1="220.5" y1="136.5" x2="220.5" y2="128.5" stroke="#ADAAAD"/>
+<line x1="220.5" y1="128.5" x2="214.5" y2="120.5" stroke="#ADAAAD"/>
+<line x1="220.5" y1="112.5" x2="214.5" y2="120.5" stroke="#ADAAAD"/>
+<line x1="220.5" y1="104.5" x2="220.5" y2="112.5" stroke="#ADAAAD"/>
+<text x="227" y="125" font-family="monospace" font-size="14" fill="#FFFFFF">8</text>
+<text x="238" y="125" font-family="monospace" font-size="14" fill="#FFFFFF">5</text>
+<text x="249" y="125" font-family="monospace" font-size="14" fill="#FFFFFF">0</text>
 <rect x="200" y="26" width="80" height="36" fill="#000000"/>
 <rect x="200" y="179" width="80" height="36" fill="#000000"/>
 <rect x="200" y="180" width="45" height="1" fill="#FFFFFF"/>
@@ -167,10 +167,16 @@
 <rect x="69" y="85" width="6" height="1" fill="#FF0000"/>
 <rect x="69" y="86" width="6" height="1" fill="#FF0000"/>
 <rect x="72" y="86" width="1" height="47" fill="#FFFF00"/>
-<polygon points="140,120 116,122 122,126 " fill="#000000" shape-rendering="crispEdges"/>
-<polygon points="140,120 164,122 158,126 " fill="#000000" shape-rendering="crispEdges"/>
-<polygon points="140.5,120.5 116.5,122.5 122.5,126.5 " fill="none" stroke="#FFFFFF"/>
-<polygon points="140.5,120.5 164.5,122.5 158.5,126.5 " fill="none" stroke="#FFFFFF"/>
+<rect x="104" y="118" width="26" height="5" fill="#FFFFFF"/>
+<rect x="125" y="118" width="5" height="12" fill="#FFFFFF"/>
+<rect x="105" y="119" width="24" height="3" fill="#000000"/>
+<rect x="126" y="119" width="3" height="10" fill="#000000"/>
+<rect x="150" y="118" width="26" height="5" fill="#FFFFFF"/>
+<rect x="150" y="118" width="5" height="12" fill="#FFFFFF"/>
+<rect x="151" y="119" width="24" height="3" fill="#000000"/>
+<rect x="151" y="119" width="3" height="10" fill="#000000"/>
+<rect x="138" y="118" width="4" height="4" fill="#FFFFFF"/>
+<rect x="139" y="119" width="2" height="2" fill="#000000"/>
 <text x="35" y="31" font-family="monospace" font-size="9" fill="#00FF00">F</text>
 <text x="41" y="31" font-family="monospace" font-size="9" fill="#00FF00">M</text>
 <text x="47" y="31" font-family="monospace" font-size="9" fill="#00FF00">C</text>
@@ -194,8 +200,6 @@
 <rect x="70" y="183" width="1" height="19" fill="#ADAAAD"/>
 <text x="74" y="191" font-family="monospace" font-size="9" fill="#FFFFFF">G</text>
 <text x="80" y="191" font-family="monospace" font-size="9" fill="#FFFFFF">S</text>
-<text x="92" y="191" font-family="monospace" font-size="9" fill="#ADAAAD">K</text>
-<text x="98" y="191" font-family="monospace" font-size="9" fill="#ADAAAD">T</text>
 <text x="74" y="201" font-family="monospace" font-size="9" fill="#FFFFFF">1</text>
 <text x="80" y="201" font-family="monospace" font-size="9" fill="#FFFFFF">1</text>
 <text x="86" y="201" font-family="monospace" font-size="9" fill="#FFFFFF">8</text>
@@ -203,6 +207,15 @@
 <text x="49" y="201" font-family="monospace" font-size="9" fill="#FFFFFF">1</text>
 <text x="55" y="201" font-family="monospace" font-size="9" fill="#FFFFFF">4</text>
 <text x="61" y="201" font-family="monospace" font-size="9" fill="#FFFFFF">3</text>
+<text x="2" y="219" font-family="monospace" font-size="9" fill="#FFA600">P</text>
+<text x="8" y="219" font-family="monospace" font-size="9" fill="#FFA600">R</text>
+<text x="14" y="219" font-family="monospace" font-size="9" fill="#FFA600">O</text>
+<text x="20" y="219" font-family="monospace" font-size="9" fill="#FFA600">X</text>
+<text x="26" y="219" font-family="monospace" font-size="9" fill="#FFA600">I</text>
+<text x="32" y="219" font-family="monospace" font-size="9" fill="#FFA600">M</text>
+<text x="38" y="219" font-family="monospace" font-size="9" fill="#FFA600">I</text>
+<text x="44" y="219" font-family="monospace" font-size="9" fill="#FFA600">T</text>
+<text x="50" y="219" font-family="monospace" font-size="9" fill="#FFA600">Y</text>
 <rect x="276" y="60" width="1" height="120" fill="#FFFFFF"/>
 <rect x="272" y="180" width="4" height="1" fill="#FFFFFF"/>
 <rect x="274" y="150" width="2" height="1" fill="#FFFFFF"/>
@@ -643,24 +656,24 @@
 <text x="166" y="278" font-family="monospace" font-size="9" fill="#00FF00">2</text>
 <text x="172" y="278" font-family="monospace" font-size="9" fill="#00FF00">0</text>
 <text x="178" y="278" font-family="monospace" font-size="9" fill="#00FF00">W</text>
-<text x="2" y="29" font-family="monospace" font-size="9" fill="#FFA600">P</text>
-<text x="8" y="29" font-family="monospace" font-size="9" fill="#FFA600">R</text>
-<text x="14" y="29" font-family="monospace" font-size="9" fill="#FFA600">O</text>
-<text x="20" y="29" font-family="monospace" font-size="9" fill="#FFA600">X</text>
-<text x="26" y="29" font-family="monospace" font-size="9" fill="#FFA600">I</text>
-<text x="32" y="29" font-family="monospace" font-size="9" fill="#FFA600">M</text>
-<text x="38" y="29" font-family="monospace" font-size="9" fill="#FFA600">I</text>
-<text x="44" y="29" font-family="monospace" font-size="9" fill="#FFA600">T</text>
-<text x="50" y="29" font-family="monospace" font-size="9" fill="#FFA600">Y</text>
-<text x="2" y="38" font-family="monospace" font-size="9" fill="#ADAAAD">1</text>
-<text x="8" y="38" font-family="monospace" font-size="9" fill="#ADAAAD">6</text>
-<text x="14" y="38" font-family="monospace" font-size="9" fill="#ADAAAD">N</text>
-<text x="20" y="38" font-family="monospace" font-size="9" fill="#ADAAAD">M</text>
-<text x="208" y="39" font-family="monospace" font-size="9" fill="#ADAAAD">4</text>
-<text x="214" y="39" font-family="monospace" font-size="9" fill="#ADAAAD">.</text>
-<text x="220" y="39" font-family="monospace" font-size="9" fill="#ADAAAD">2</text>
-<text x="226" y="39" font-family="monospace" font-size="9" fill="#ADAAAD">0</text>
-<text x="232" y="39" font-family="monospace" font-size="9" fill="#ADAAAD">V</text>
+<text x="2" y="34" font-family="monospace" font-size="9" fill="#FFA600">P</text>
+<text x="8" y="34" font-family="monospace" font-size="9" fill="#FFA600">R</text>
+<text x="14" y="34" font-family="monospace" font-size="9" fill="#FFA600">O</text>
+<text x="20" y="34" font-family="monospace" font-size="9" fill="#FFA600">X</text>
+<text x="26" y="34" font-family="monospace" font-size="9" fill="#FFA600">I</text>
+<text x="32" y="34" font-family="monospace" font-size="9" fill="#FFA600">M</text>
+<text x="38" y="34" font-family="monospace" font-size="9" fill="#FFA600">I</text>
+<text x="44" y="34" font-family="monospace" font-size="9" fill="#FFA600">T</text>
+<text x="50" y="34" font-family="monospace" font-size="9" fill="#FFA600">Y</text>
+<text x="2" y="43" font-family="monospace" font-size="9" fill="#ADAAAD">1</text>
+<text x="8" y="43" font-family="monospace" font-size="9" fill="#ADAAAD">6</text>
+<text x="14" y="43" font-family="monospace" font-size="9" fill="#ADAAAD">N</text>
+<text x="20" y="43" font-family="monospace" font-size="9" fill="#ADAAAD">M</text>
+<text x="208" y="44" font-family="monospace" font-size="9" fill="#ADAAAD">4</text>
+<text x="214" y="44" font-family="monospace" font-size="9" fill="#ADAAAD">.</text>
+<text x="220" y="44" font-family="monospace" font-size="9" fill="#ADAAAD">2</text>
+<text x="226" y="44" font-family="monospace" font-size="9" fill="#ADAAAD">0</text>
+<text x="232" y="44" font-family="monospace" font-size="9" fill="#ADAAAD">V</text>
 </g></g>
 <text x="222" y="434" fill="#c8c8c8" font-size="19" text-anchor="middle">Primary Flight Display</text>
 <text x="616" y="434" fill="#c8c8c8" font-size="19" text-anchor="middle">Navigation Display</text>

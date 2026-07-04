@@ -29,6 +29,19 @@ receivers running at the same time. No PC or phone required.
 |:---:|:---:|
 | <img src="docs/pfd.svg" width="380" alt="PFD"/> | <img src="docs/nd.svg" width="380" alt="ND"/> |
 
+**Two form factors** — one combined panel, or a dual-screen build:
+
+<table>
+<tr>
+<td align="center" width="34%"><img src="docs/combined.svg" width="190" alt="Single combined panel"/></td>
+<td align="center" width="66%"><img src="docs/dual.svg" width="460" alt="Dual display"/></td>
+</tr>
+<tr>
+<td align="center"><sub><b>Single panel</b> — BOARD_D <i>(recommended)</i> / BOARD_C<br/>PFD over ND on one screen</sub></td>
+<td align="center"><sub><b>Dual display</b> — BOARD_A<br/>PFD + ND on two 1.69″ screens (or PFD only)</sub></td>
+</tr>
+</table>
+
 ---
 
 ## Hardware
