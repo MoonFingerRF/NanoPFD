@@ -143,10 +143,10 @@ void drawArrowNumber(MyCanvas8 *canvas, const char *str, int x, int y, int w, in
   switch (dir) {
     case 0:
       {
-        x -= (w / 2) + (w / 4);
-        canvas->fillRect(x - w / 2, y - h / 2, w, h, IBLACK);
         int pointW = h / 4;
-        int pointL = w / 4;
+        int pointL = 4 * canvas->textScale;   // short point (was w/4) so a wider box still clears the g-meter/VSI arrow
+        x -= (w / 2) + pointL;
+        canvas->fillRect(x - w / 2, y - h / 2, w, h, IBLACK);
         canvas->fillTriangle(x + w / 2, y + pointW, x + w / 2, y - pointW, x + w / 2 + pointL, y, IBLACK);
         canvas->drawLine(x - w / 2, y + h / 2, x + w / 2, y + h / 2, outline_col);
         canvas->drawLine(x - w / 2, y - h / 2, x + w / 2, y - h / 2, outline_col);
@@ -160,10 +160,10 @@ void drawArrowNumber(MyCanvas8 *canvas, const char *str, int x, int y, int w, in
       }
     case 1:
       {
-        x += (w / 2) + (w / 4);
-        canvas->fillRect(x - w / 2, y - h / 2, w, h, IBLACK);
         int pointW = h / 4;
-        int pointL = w / 4;
+        int pointL = 4 * canvas->textScale;   // short point (was w/4) so a wider box still clears the g-meter/VSI arrow
+        x += (w / 2) + pointL;
+        canvas->fillRect(x - w / 2, y - h / 2, w, h, IBLACK);
         canvas->fillTriangle(x - w / 2, y + pointW, x - w / 2, y - pointW, x - w / 2 - pointL, y, IBLACK);
         canvas->drawLine(x - w / 2, y + h / 2, x + w / 2, y + h / 2, outline_col);
         canvas->drawLine(x - w / 2, y - h / 2, x + w / 2, y - h / 2, outline_col);
@@ -587,7 +587,7 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
   else
     sprintf(str, "N/A");
   canvas->setFont(&FreeMono9pt7b);
-  drawArrowNumber(canvas, str, midPointX - stdW1 - 2, midPointY, 37 * lyt::txtScale(width), 33 * lyt::txtScale(width), 0);
+  drawArrowNumber(canvas, str, midPointX - stdW1 - 2, midPointY, 46 * lyt::txtScale(width), 33 * lyt::txtScale(width), 0);   // 46 wide: fits 4 digits
   canvas->setFont();
   PFD_PROF(2, _pt);
 
@@ -627,7 +627,7 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
   canvas->setTextColor(IWHITE);   // reset from the IGREY unit label above so alt matches the airspeed readout
   canvas->setFont(&FreeMono9pt7b);
   drawArrowNumber(canvas, str, midPointX + stdW1 + lyt::scaled(2, width), midPointY,
-                  lyt::scaled(37, width), lyt::scaled(33, width), 1);
+                  lyt::scaled(46, width), lyt::scaled(33, width), 1);   // 46 wide: fits 4 digits
   PFD_PROF(3, _pt);
   canvas->setFont();
 
