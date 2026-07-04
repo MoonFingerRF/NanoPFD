@@ -144,7 +144,7 @@ void drawArrowNumber(MyCanvas8 *canvas, const char *str, int x, int y, int w, in
     case 0:
       {
         int pointW = h / 4;
-        int pointL = 7 * canvas->textScale;   // point length (scaled per display); box still clears the g-meter/VSI
+        int pointL = 6 * canvas->textScale;   // point length (scaled per display); box still clears the g-meter/VSI
         x -= (w / 2) + pointL;
         canvas->fillRect(x - w / 2, y - h / 2, w, h, IBLACK);
         canvas->fillTriangle(x + w / 2, y + pointW, x + w / 2, y - pointW, x + w / 2 + pointL, y, IBLACK);
@@ -161,7 +161,7 @@ void drawArrowNumber(MyCanvas8 *canvas, const char *str, int x, int y, int w, in
     case 1:
       {
         int pointW = h / 4;
-        int pointL = 7 * canvas->textScale;   // point length (scaled per display); box still clears the g-meter/VSI
+        int pointL = 6 * canvas->textScale;   // point length (scaled per display); box still clears the g-meter/VSI
         x += (w / 2) + pointL;
         canvas->fillRect(x - w / 2, y - h / 2, w, h, IBLACK);
         canvas->fillTriangle(x - w / 2, y + pointW, x - w / 2, y - pointW, x - w / 2 - pointL, y, IBLACK);
