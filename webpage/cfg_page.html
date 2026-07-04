@@ -78,6 +78,9 @@ canvas#pmap{width:100%;height:280px;background:#06090c;border:1px solid var(--ln
 <button class="save sec" onclick=setLevel()>SET LEVEL (CAPTURE)</button>
 <div class=u>Mount the IMU at any angle; with the aircraft level, tap Set level to zero the horizon. Combine with the orientation flips above for 90&deg; mountings.</div></div></div>
 <div class="pane hide" id=disp>
+<div class=c><h2>Attitude symbol</h2>
+<div class=r><label>Aircraft reference</label><select id=cross><option value=0>Delta wings</option><option value=1>Split brackets</option></select></div>
+<div class=u>The fixed symbol over the artificial horizon. Split brackets keep the centre open for the boresight and future ILS crosshairs.</div></div>
 <div class=c><h2>Color palette</h2><div id=pal></div></div></div>
 <div class="pane hide" id=nav>
 <div class=c><h2>Navigation</h2>
@@ -176,7 +179,7 @@ $('z').onchange=function(){ap('zoom='+this.value)};
 $('mm').onchange=function(){ap('minimap='+(this.checked?1:0))};
 $('b').onchange=function(){ap('baro='+this.value)};
 $('pt').onchange=function(){ap('ptrim='+this.value)};$('rt').onchange=function(){ap('rtrim='+this.value)};
-['aatt','ag','aalt','avs','aasi','vsifs','gmfs','ugs','ualt','v1','vr','vst','vcaut','vmx'].forEach(function(id){$(id).onchange=function(){ap(id+'='+this.value)}});
+['aatt','ag','aalt','avs','aasi','vsifs','gmfs','ugs','ualt','v1','vr','vst','vcaut','vmx','cross'].forEach(function(id){$(id).onchange=function(){ap(id+'='+this.value)}});
 $('pw').oninput=function(){this.dataset.d=1};
 $('uasi').onchange=function(){var F=[0.868976,1,1.60934],o=+(this.dataset.u||this.value),k=F[this.value]/F[o];
 ['v1','vr','vst','vcaut','vmx'].forEach(function(id){var e=$(id);e.value=(+e.value*k).toFixed(1)});
@@ -188,7 +191,7 @@ $('hdg').value=d.hdg;$('b').value=d.baro.toFixed(2);if(!$('pw').dataset.d)$('pw'
 $('rb').checked=!!d.ridble;$('rw').checked=!!d.ridwifi;$('mm').checked=!!d.minimap;
 $('pt').value=d.ptrim;$('rt').value=d.rtrim;$('aatt').value=d.aatt;$('ag').value=d.ag;
 $('aalt').value=d.aalt;$('avs').value=d.avs;$('aasi').value=d.aasi;$('vsifs').value=d.vsifs;$('gmfs').value=d.gmfs;
-$('uasi').value=d.uasi;$('uasi').dataset.u=d.uasi;$('ugs').value=d.ugs;$('ualt').value=d.ualt;$('v1').value=d.v1;$('vr').value=d.vr;$('vst').value=d.vst;$('vcaut').value=d.vcaut;$('vmx').value=d.vmx;
+$('uasi').value=d.uasi;$('uasi').dataset.u=d.uasi;$('ugs').value=d.ugs;$('ualt').value=d.ualt;$('v1').value=d.v1;$('vr').value=d.vr;$('vst').value=d.vst;$('vcaut').value=d.vcaut;$('vmx').value=d.vmx;$('cross').value=d.cross;
 var z=$('z');z.innerHTML='';d.zooms.forEach(function(m,i){var o=document.createElement('option');
 o.value=i;o.text=m;if(i==d.zoom)o.selected=true;z.add(o)});
 var pe=$('pal');pe.innerHTML='';d.pal.forEach(function(hex,i){
@@ -203,7 +206,7 @@ function save(){var q='oriV='+($('v').checked?1:0)+'&oriR='+($('r').checked?1:0)
 +'&ridble='+($('rb').checked?1:0)+'&ridwifi='+($('rw').checked?1:0)+'&minimap='+($('mm').checked?1:0)
 +'&ptrim='+$('pt').value+'&rtrim='+$('rt').value+'&aatt='+$('aatt').value+'&ag='+$('ag').value+'&aalt='+$('aalt').value
 +'&avs='+$('avs').value+'&aasi='+$('aasi').value+'&vsifs='+$('vsifs').value+'&gmfs='+$('gmfs').value
-+'&uasi='+$('uasi').value+'&ugs='+$('ugs').value+'&ualt='+$('ualt').value+'&v1='+$('v1').value+'&vr='+$('vr').value+'&vst='+$('vst').value+'&vcaut='+$('vcaut').value+'&vmx='+$('vmx').value
++'&uasi='+$('uasi').value+'&ugs='+$('ugs').value+'&ualt='+$('ualt').value+'&v1='+$('v1').value+'&vr='+$('vr').value+'&vst='+$('vst').value+'&vcaut='+$('vcaut').value+'&vmx='+$('vmx').value+'&cross='+$('cross').value
 +'&pass='+encodeURIComponent($('pw').value);
 for(var i=0;i<PAL.length;i++){var e=$('pal'+i);if(e)q+='&pal'+i+'='+encodeURIComponent(e.value)}
 ap(q).then(function(r){if(r.ok)delete $('pw').dataset.d;flash(r.ok?'✓ saved':'error')})}

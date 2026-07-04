@@ -78,6 +78,7 @@ void webConfigLoadSettings() {
   gAlphaAsi  = p.getFloat("aasi", gAlphaAsi);
   gVsiFs     = p.getFloat("vsifs", gVsiFs);    gGmeterFs = p.getFloat("gmfs", gGmeterFs);
   gUnitAsi   = p.getUChar("uasi", gUnitAsi);   gUnitGs   = p.getUChar("ugs", gUnitGs);   gUnitAlt = p.getUChar("ualt", gUnitAlt);
+  gCrossStyle = p.getUChar("cross", CROSS_STYLE_DEF);
   gV1        = p.getFloat("v1", gV1);   gVr = p.getFloat("vr", gVr);   gVStall = p.getFloat("vst", gVStall);
   gVCaut     = p.getFloat("vcaut", gVCaut);   gVMax = p.getFloat("vmx", gVMax);
   if (p.getUChar("sver", 0) < 1) {   // one-time migration: push the new knots + V-speed defaults
@@ -132,6 +133,7 @@ static void cfgHandleApiGet() {
   j += "\"v1\":" + String(gV1, 0) + ",\"vr\":" + String(gVr, 0) + ",\"vst\":" + String(gVStall, 0) +
        ",\"vcaut\":" + String(gVCaut, 0) + ",\"vmx\":" + String(gVMax, 0) + ",";
   j += "\"minimap\":" + String(gMiniMap ? 1 : 0) + ",";
+  j += "\"cross\":" + String((int)gCrossStyle) + ",";
   j += "\"pal\":[";
   for (int i = 0; i < NUM_COLORS; i++) {
     char hx[8]; rgb565ToHex(color_index[i], hx);
@@ -211,6 +213,7 @@ static void cfgHandleApiSet() {
   if (cfgServer.hasArg("vcaut")) gVCaut = constrain(cfgServer.arg("vcaut").toFloat(), 0.0f, 2000.0f);
   if (cfgServer.hasArg("vmx")) gVMax   = constrain(cfgServer.arg("vmx").toFloat(), 0.0f, 2000.0f);
   if (cfgServer.hasArg("minimap")) { gMiniMap = cfgServer.arg("minimap").toInt() ? 1 : 0; mapZoomReclamp(); }
+  if (cfgServer.hasArg("cross")) gCrossStyle = cfgServer.arg("cross").toInt() ? 1 : 0;
   bool palChanged = false;
   for (int i = 0; i < NUM_COLORS; i++) {
     char key[8]; snprintf(key, sizeof key, "pal%d", i);
@@ -232,6 +235,7 @@ static void cfgHandleApiSet() {
   p.putFloat("v1", gV1); p.putFloat("vr", gVr); p.putFloat("vst", gVStall);
   p.putFloat("vcaut", gVCaut); p.putFloat("vmx", gVMax); p.putUChar("sver", 1);
   p.putBool("minimap", gMiniMap);
+  p.putUChar("cross", gCrossStyle);
   if (palChanged) p.putBytes("pal", (const void *)color_index, NUM_COLORS * sizeof(uint16_t));
   if (cfgServer.hasArg("pass")) p.putString("appass", cfgServer.arg("pass"));   // applies next config boot
   p.end();

@@ -387,6 +387,10 @@
 #define ORI_SWAP_ROLL_PITCH_DEF  0   // 1 = sensor turned 90 deg: swap the roll & pitch axes
 extern volatile uint8_t gOriFlipV, gOriFlipR, gOriFlipP, gOriSwap;   // live, NVS-backed
 
+// ---- Attitude aircraft-reference symbol (the fixed "crosshair" over the horizon) ----
+#define CROSS_STYLE_DEF 0   // 0 = delta wings (classic); 1 = split brackets (open centre for ILS)
+extern volatile uint8_t gCrossStyle;   // live, NVS-backed; chosen from the config portal
+
 // ---- Compass north alignment -----------------------------------------------
 //  Heading = yaw of each chip's fused 9-axis output (BNO ROTATION_VECTOR / ICM RV).
 //  Both chips store/reload their own mag calibration. SIGN (CW/CCW) is per-IMU and

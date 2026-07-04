@@ -874,11 +874,37 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
   }
 
 
-  //draw plane reference
-  canvas->fillTriangle(midPointX, midPointY, midPointX - std1, midPointY + std2, midPointX - std3, midPointY + std4, IBLACK);
-  canvas->fillTriangle(midPointX, midPointY, midPointX + std1, midPointY + std2, midPointX + std3, midPointY + std4, IBLACK);
-  canvas->drawTriangle(midPointX, midPointY, midPointX - std1, midPointY + std2, midPointX - std3, midPointY + std4, IWHITE);
-  canvas->drawTriangle(midPointX, midPointY, midPointX + std1, midPointY + std2, midPointX + std3, midPointY + std4, IWHITE);
+  //draw plane reference (style chosen from the config portal: 0 = delta wings, 1 = split brackets)
+  if (gCrossStyle == 1) {
+    // Split brackets: a horizontal bar each side that hooks 90 deg DOWN as it nears the centre,
+    // leaving the very centre open (for the boresight dot + future ILS crosshairs). Black fill
+    // with a 1 px white outline (drawn as a grown white shape, then the black inset on top).
+    int barTh = height / 40; if (barTh < 2) barTh = 2;   // bar thickness (scales per display)
+    int gapH  = height / 42;                             // half-gap at the centre (open middle)
+    int barO  = std1 + std5;                             // outer reach (a bit past the old wing tip)
+    int drop  = barTh * 2;                               // short 90-deg downward hook
+    int yT    = midPointY - barTh / 2;                   // top of the horizontal bar
+    int vh    = drop + barTh / 2;                        // vertical hook height (bar top -> midY+drop)
+    for (int sgn = -1; sgn <= 1; sgn += 2) {             // -1 = left bracket, +1 = right bracket
+      int inner = midPointX + sgn * gapH;                // inner end (gap edge)
+      int outer = midPointX + sgn * barO;                // outer end
+      int hx = (inner < outer) ? inner : outer;          // horizontal rect left-x
+      int hw = (outer > inner) ? outer - inner : inner - outer;
+      int vx = (sgn < 0) ? inner - barTh : inner;        // vertical hook left-x (inner side)
+      canvas->fillRect(hx - 1, yT - 1, hw + 2, barTh + 2, IWHITE);   // white outline (grown 1 px)
+      canvas->fillRect(vx - 1, yT - 1, barTh + 2, vh + 2,  IWHITE);
+      canvas->fillRect(hx, yT, hw, barTh, IBLACK);                    // black fill
+      canvas->fillRect(vx, yT, barTh, vh,  IBLACK);
+    }
+    int dh = barTh;                                      // small centre boresight dot
+    canvas->fillRect(midPointX - dh / 2 - 1, midPointY - dh / 2 - 1, dh + 2, dh + 2, IWHITE);
+    canvas->fillRect(midPointX - dh / 2,     midPointY - dh / 2,     dh,     dh,     IBLACK);
+  } else {
+    canvas->fillTriangle(midPointX, midPointY, midPointX - std1, midPointY + std2, midPointX - std3, midPointY + std4, IBLACK);
+    canvas->fillTriangle(midPointX, midPointY, midPointX + std1, midPointY + std2, midPointX + std3, midPointY + std4, IBLACK);
+    canvas->drawTriangle(midPointX, midPointY, midPointX - std1, midPointY + std2, midPointX - std3, midPointY + std4, IWHITE);
+    canvas->drawTriangle(midPointX, midPointY, midPointX + std1, midPointY + std2, midPointX + std3, midPointY + std4, IWHITE);
+  }
 
   canvas->setTextSize(1);
 

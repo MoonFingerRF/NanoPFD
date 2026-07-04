@@ -290,6 +290,7 @@ volatile float   gBaroInHg       = 29.92f;
 // device) — pinned to the power-on defaults so the illustration matches the out-of-box panel.
 volatile float   gVsiFs   = VSI_FULL_SCALE, gGmeterFs = GMETER_FS;
 volatile uint8_t gUnitAsi = UNIT_ASI_DEF, gUnitGs = UNIT_GS_DEF, gUnitAlt = UNIT_ALT_DEF;
+volatile uint8_t gCrossStyle = CROSS_STYLE_DEF;   // attitude aircraft-reference symbol
 volatile float   gV1 = V1_DEF, gVr = VR_DEF, gVStall = VSTALL_DEF, gVCaut = VCAUT_DEF, gVMax = VMAX_DEF;
 
 uint32_t fplanRev() { return 0; }   // ndFrameKey (shared ND-skip logic) links against it
