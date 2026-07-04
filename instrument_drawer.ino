@@ -144,7 +144,7 @@ void drawArrowNumber(MyCanvas8 *canvas, const char *str, int x, int y, int w, in
     case 0:
       {
         int pointW = h / 4;
-        int pointL = 4 * canvas->textScale;   // short point (was w/4) so a wider box still clears the g-meter/VSI arrow
+        int pointL = 7 * canvas->textScale;   // point length (scaled per display); box still clears the g-meter/VSI
         x -= (w / 2) + pointL;
         canvas->fillRect(x - w / 2, y - h / 2, w, h, IBLACK);
         canvas->fillTriangle(x + w / 2, y + pointW, x + w / 2, y - pointW, x + w / 2 + pointL, y, IBLACK);
@@ -161,7 +161,7 @@ void drawArrowNumber(MyCanvas8 *canvas, const char *str, int x, int y, int w, in
     case 1:
       {
         int pointW = h / 4;
-        int pointL = 4 * canvas->textScale;   // short point (was w/4) so a wider box still clears the g-meter/VSI arrow
+        int pointL = 7 * canvas->textScale;   // point length (scaled per display); box still clears the g-meter/VSI
         x += (w / 2) + pointL;
         canvas->fillRect(x - w / 2, y - h / 2, w, h, IBLACK);
         canvas->fillTriangle(x - w / 2, y + pointW, x - w / 2, y - pointW, x - w / 2 - pointL, y, IBLACK);
@@ -919,8 +919,7 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
     // GS, stacked, to the RIGHT of the divider (all the way right); unit next to the label
     canvas->setTextColor(IWHITE);
     canvas->setCursor(lineX + 4, by);
-    canvas->print("GS ");
-    canvas->setTextColor(IGREY); canvas->print(unitGsStr(gUnitGs)); canvas->setTextColor(IWHITE);
+    canvas->print("GS");
     if (!s->GPS) sprintf(num, "--");
     else         sprintf(num, "%d", (int)cvtGs(s->ground_speed, gUnitGs));
     canvas->setCursor(lineX + 4, by2);
