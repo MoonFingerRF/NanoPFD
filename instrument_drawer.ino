@@ -881,7 +881,7 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
     // with a 1 px white outline (drawn as a grown white shape, then the black inset on top).
     int barTh = height / 80; if (barTh < 2) barTh = 2;   // bar thickness (slim)
     int gapH  = height / 21;                             // half-gap at the centre (wide open middle)
-    int barO  = std1 + std3;                             // outer reach (long horizontal bars)
+    int barO  = std1 + (std3 + std5) / 2;                // outer reach (mid-length horizontal bars)
     int drop  = height / 20;                             // short 90-deg downward hook
     int yT    = midPointY - barTh / 2;                   // top of the horizontal bar
     int vh    = drop + barTh / 2;                        // vertical hook height (bar top -> midY+drop)
