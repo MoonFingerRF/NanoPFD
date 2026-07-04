@@ -624,6 +624,7 @@ void drawHorizonDisplay(MyCanvas8 *canvas, GFXcanvas8 *inc_map, state *s, bool s
     sprintf(str, "%d", int(alt));
   else
     sprintf(str, "N/A");
+  canvas->setTextColor(IWHITE);   // reset from the IGREY unit label above so alt matches the airspeed readout
   canvas->setFont(&FreeMono9pt7b);
   drawArrowNumber(canvas, str, midPointX + stdW1 + lyt::scaled(2, width), midPointY,
                   lyt::scaled(37, width), lyt::scaled(33, width), 1);
