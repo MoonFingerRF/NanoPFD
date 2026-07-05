@@ -679,11 +679,11 @@ void loop() {
     int sensHz = sdt ? (int)((gSensCount - lastSensCount) * 1000UL / sdt) : 0;
     int imuHz  = sdt ? (int)((gImuCount  - lastImuCount)  * 1000UL / sdt) : 0;
     lastSensCount = gSensCount; lastImuCount = gImuCount; lastSensT = millis();
-    USBSerial.printf("pfd_fps=%.1f nd_fps=%.1f sens=%dHz imu=%dHz draw=%luus blit=%luus nd_draw=%luus nd_blit=%luus iram=%u psram=%u/%u IMU=%d(%s) BPS=%d ASI=%d(%.1fmph) GPS=%d uasi=%d\n",
+    USBSerial.printf("pfd_fps=%.1f nd_fps=%.1f sens=%dHz imu=%dHz draw=%luus blit=%luus nd_draw=%luus nd_blit=%luus iram=%u psram=%u/%u IMU=%d(%s) BPS=%d ASI=%d(%.1fmph) GPS=%d uasi=%d q9acc=%d\n",
                      gPfdFps, gNdFps, sensHz, imuHz, gPfdDrawUs, gPfdBlitUs, gNdDrawUs, gNdBlitUs,
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                      (unsigned)ESP.getFreePsram(), (unsigned)ESP.getPsramSize(),
-                     gLocal.IMU, src, gLocal.BPS, gLocal.ASI, gLocal.air_speed, gLocal.GPS, (int)gUnitAsi);
+                     gLocal.IMU, src, gLocal.BPS, gLocal.ASI, gLocal.air_speed, gLocal.GPS, (int)gUnitAsi, gIcmQ9Acc);
 #endif
   }
 #endif

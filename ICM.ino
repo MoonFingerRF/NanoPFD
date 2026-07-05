@@ -22,6 +22,11 @@
 //  shared runtime gHeadingOffset (set via the config portal) depend on the mounting.
 // ============================================================================
 
+// DMP 9-axis heading-accuracy estimate (Quat9.Accuracy) — diagnostic for compass drift.
+// -1 until the ICM produces a sample. Defined outside the ENABLE_ICM20948 guard so the
+// telemetry line always links; larger values = a less-confident (still-calibrating) heading.
+volatile int gIcmQ9Acc = -1;
+
 #if ENABLE_ICM20948
 #include <ICM_20948.h>
 #include <Preferences.h>      // NVS storage for the DMP bias (compass/gyro/accel cal)
@@ -123,6 +128,7 @@ bool icmUpdate(state *s) {
         q1 = (float)d.Quat9.Data.Q1 / 1073741824.0f;
         q2 = (float)d.Quat9.Data.Q2 / 1073741824.0f;
         q3 = (float)d.Quat9.Data.Q3 / 1073741824.0f;
+        gIcmQ9Acc = d.Quat9.Data.Accuracy;   // DMP heading-accuracy estimate (compass confidence)
         gotQ = true;
       }
       if (d.header & DMP_header_bitmap_Accel) {    // raw accel, same sensor body frame
@@ -172,7 +178,8 @@ bool icmUpdate(state *s) {
     if (gOriSwap) { float t = arx; arx = apy; apy = t; }
     // Specific force points UP at rest (level: +avz), so the ball reads centred —
     // the vertical sign is opposite the gravity vector's, matching the BNO path.
-    float ax = gOriFlipR ? -arx :  arx;
+    float ax = gOriFlipR ?  arx : -arx;   // raw accel X is mirrored vs the DMP roll, so the slip
+                                          // ball slid the wrong way (away from the low wing) — negate it
     float ay = gOriFlipV ? -avz :  avz;
     float az = gOriFlipP ? -apy :  apy;
     s->ax = s->ax * (1 - gAlphaAtt) + gAlphaAtt * ax;

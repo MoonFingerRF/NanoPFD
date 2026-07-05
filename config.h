@@ -400,6 +400,7 @@ extern volatile uint8_t gCrossStyle;   // live, NVS-backed; chosen from the conf
 #define ICM_HEADING_SIGN    -1.0f
 #define HEADING_OFFSET_DEF   0.0f
 extern volatile float gHeadingOffset;        // live, NVS-backed; added to both IMUs' heading
+extern volatile int   gIcmQ9Acc;             // ICM DMP 9-axis heading-accuracy estimate (drift diagnostic)
 
 // Set true by the config portal when the color palette (color_index[]) changes, so the
 // AMOLED rebuilds its RGB332 lookup next frame (BOARD_C/A read color_index directly).
