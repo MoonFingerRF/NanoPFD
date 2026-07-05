@@ -65,7 +65,10 @@ int fplanSetFromText(const String &body) {
   while (i < len && n < FPLAN_MAX) {
     int nl = body.indexOf('\n', i); if (nl < 0) nl = len;
     String line = body.substring(i, nl); i = nl + 1;
-    line.trim();
+    // Strip only TRAILING CR/space (tolerate CRLF). Do NOT use trim(): it also strips a LEADING
+    // tab, and an empty-name waypoint is "\t<lat>\t<lon>" — trimming that leaves one tab, so the
+    // second-tab check failed and every unnamed (tap-added) waypoint was dropped ("0 waypoints").
+    while (line.length() && (line[line.length() - 1] == '\r' || line[line.length() - 1] == ' ')) line.remove(line.length() - 1);
     if (line.length() == 0) continue;
     int t1 = line.indexOf('\t'); if (t1 < 0) continue;
     int t2 = line.indexOf('\t', t1 + 1); if (t2 < 0) continue;
