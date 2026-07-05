@@ -117,11 +117,19 @@ float         vs_last_alt  = 0;     // altitude (ft) at the previous VS sample
 // Probe + configure the baro. Shared by boot init and the runtime auto-recovery.
 // The Adafruit BMP390 breakout sits at 0x77; the GY-912's BMP388 is at 0x76.
 static bool bpsBegin() {
-  if (!(bmp.begin_I2C(0x77) || bmp.begin_I2C(0x76))) return false;
-  bmp.setPressureOversampling(BMP3_OVERSAMPLING_4X);
-  bmp.setIIRFilterCoeff(BMP3_IIR_FILTER_COEFF_3);
-  bmp.setOutputDataRate(BMP3_ODR_50_HZ);
-  return true;
+  // The BMP388 is as bus-timing-touchy as the airspeed sensor on the loaded GY-912
+  // bus: at 400 kHz its address byte took bit errors (probe showed the ACK flipping
+  // 0x76<->0x77 or dropping), so it fell off and couldn't be re-detected. Detect +
+  // configure it at the slower ASI clock, then restore the bus for the fast IMU.
+  Wire.setClock(ASI_I2C_CLOCK_HZ);
+  bool ok = (bmp.begin_I2C(0x77) || bmp.begin_I2C(0x76));
+  if (ok) {
+    bmp.setPressureOversampling(BMP3_OVERSAMPLING_4X);
+    bmp.setIIRFilterCoeff(BMP3_IIR_FILTER_COEFF_3);
+    bmp.setOutputDataRate(BMP3_ODR_50_HZ);
+  }
+  Wire.setClock(I2C_CLOCK_HZ);
+  return ok;
 }
 
 void initBPS(state *s) {
@@ -132,7 +140,10 @@ void initBPS(state *s) {
 
 void updateBPS(state *s) {
   static unsigned long lastOkMs = 0;
-  if (bmp.performReading()) {
+  Wire.setClock(ASI_I2C_CLOCK_HZ);          // read the baro slow (see bpsBegin), then restore
+  bool gotReading = bmp.performReading();
+  Wire.setClock(I2C_CLOCK_HZ);
+  if (gotReading) {
     // Altitude from THIS reading's pressure (bmp.pressure, Pa). The old
     // readAltitude() call fired a SECOND conversion on the shared bus whose
     // failure returned garbage straight into the altitude EMA — and doubled
